@@ -9,6 +9,8 @@
 - 목록 확인: `python3 tools/fetch_fab.py --list`
 - 카테고리만 받기: `python3 tools/fetch_fab.py --only cell,laundry`
 - 메타데이터: 각 에셋 폴더의 `_fab.json` (제목·판매자·라이선스·원본 URL·포맷·크기)
+- ATLAS 적합성 점검: `python3 tools/fab_report.py --problems`
+  (비PNG 텍스처, Draco/meshopt, 스킨, 모프타깃, sparse accessor를 표시)
 - 기존에 받은 GLB만 변환: `python3 tools/glb_png.py --in-place assets/fab/<key>`
 
 > Fab의 공개 `download-info` API는 무료 리스팅에 한해 로그인 없이 짧은 수명의
