@@ -1,9 +1,13 @@
+import contextlib
+import io
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -16,12 +20,15 @@ from tools.record_demo import (  # noqa: E402
     build_filmcraft_commands,
     build_plan,
     check_metadata,
+    export_movie,
     ffmpeg_capture_cmd,
     finalize_plan,
     game_env,
     parse_scenes,
     pick_display,
+    record_all,
     temporary_settings,
+    verify_export,
     wait_for_log_marker,
 )
 
@@ -58,6 +65,32 @@ class SceneParsingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             allocate_card_seconds(300.0, 80.0, 0)
 
+    def test_parse_scenes_handles_same_line_closure_and_escaped_quotes(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "mod.rs"
+            p.write_text(
+                'pub const SCENES: &[SceneInfo] = &[\n'
+                '    SceneInfo { time: "00:00", title: "A \\"B\\"", beats: &["x", "y"], playable: false },\n'
+                '];\n',
+                encoding="utf-8",
+            )
+            scenes = parse_scenes(p)
+            self.assertEqual(len(scenes), 1)
+            self.assertEqual(scenes[0].title, 'A "B"')
+            self.assertEqual(scenes[0].beats, ("x", "y"))
+
+    def test_parse_scenes_rejects_incomplete_entry(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "mod.rs"
+            p.write_text(
+                'pub const SCENES: &[SceneInfo] = &[\n'
+                '    SceneInfo { time: "00:00", title: "A" },\n'
+                '];\n',
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                parse_scenes(p)
+
 
 class CaptureHelperTests(unittest.TestCase):
     def test_game_env_sets_scene_auto_trace_timescale(self):
@@ -89,8 +122,6 @@ class CaptureHelperTests(unittest.TestCase):
             self.assertEqual(cfg.read_text(encoding="utf-8"), original)
 
     def test_temporary_settings_restores_after_exception_and_removes_new_file(self):
-        import tempfile
-
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
             cfg = root / "settings.cfg"
@@ -99,6 +130,16 @@ class CaptureHelperTests(unittest.TestCase):
                     self.assertTrue(cfg.exists())
                     raise RuntimeError("boom")
             self.assertFalse(cfg.exists())
+
+    def test_temporary_settings_restores_existing_after_exception(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            cfg = root / "settings.cfg"
+            cfg.write_text("render_width = 1280\n", encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                with temporary_settings(root, 1920, 1080):
+                    raise RuntimeError("boom")
+            self.assertEqual(cfg.read_text(encoding="utf-8"), "render_width = 1280\n")
 
     def test_ffmpeg_capture_cmd_contains_x11grab_and_audio_optional(self):
         cmd = ffmpeg_capture_cmd(
@@ -201,6 +242,106 @@ class RecordingPlanTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "measurement"):
             finalize_plan(plan, {}, 300.0)
 
+    def test_finalize_plan_rejects_all_playable_plan_that_cannot_hit_target(self):
+        scenes = [Scene(0, "00:00", "A", (), True)]
+        plan = build_plan(scenes, 100.0, title_seconds=6.0, end_seconds=6.0)
+        measured = {str(plan[1].path): 20.0}
+        with self.assertRaisesRegex(ValueError, "card|target"):
+            finalize_plan(plan, measured, 100.0)
+
+    def test_build_plan_respects_changed_playable_flags(self):
+        scenes = [
+            Scene(0, "00:00", "A", (), False),
+            Scene(1, "01:00", "B", (), True),
+            Scene(2, "02:00", "C", (), False),
+        ]
+        plan = build_plan(scenes, 100.0)
+        by_index = {r.scene_index: r for r in plan if r.kind == "scene"}
+        self.assertGreater(by_index[0].final_seconds, 0)
+        self.assertEqual(by_index[1].final_seconds, 0)
+        self.assertGreater(by_index[2].final_seconds, 0)
+
+    def test_finalize_plan_uses_measured_card_duration(self):
+        scenes = parse_scenes(ROOT / "src/scenes/mod.rs")
+        plan = build_plan(scenes, 300.0)
+        playable = next(r for r in plan if r.kind == "scene" and r.scene_index == 0)
+        card = next(r for r in plan if r.kind == "scene" and r.scene_index == 1)
+        card.raw_seconds = 4.972
+        measured = {str(playable.path): 55.0}
+        out = finalize_plan(plan, measured, 300.0)
+        updated_card = next(r for r in out if r.kind == "scene" and r.scene_index == 1)
+        self.assertAlmostEqual(updated_card.raw_seconds, 4.972)
+        self.assertAlmostEqual(updated_card.speed, 4.972 / updated_card.final_seconds * 100.0)
+
+    def test_record_all_cleans_up_children_and_reports_log_on_failure(self):
+        class FakeProc:
+            def __init__(self, stdin=None):
+                self.returncode = None
+                self.terminated = False
+                self.killed = False
+                self.stdin = stdin
+
+            def poll(self):
+                return self.returncode
+
+            def terminate(self):
+                self.terminated = True
+                self.returncode = -15
+
+            def kill(self):
+                self.killed = True
+                self.returncode = -9
+
+            def wait(self, timeout=None):
+                if self.returncode is None:
+                    self.returncode = 0
+                return self.returncode
+
+        game_proc = FakeProc()
+        ff_proc = FakeProc(io.BytesIO())
+        xvfb_events = []
+
+        @contextlib.contextmanager
+        def fake_xvfb(*args, **kwargs):
+            xvfb_events.append("enter")
+            try:
+                yield FakeProc()
+            finally:
+                xvfb_events.append("exit")
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            out = root / "out"
+            binary = root / "prison"
+            binary.write_text("#!/bin/sh\n", encoding="utf-8")
+            binary.chmod(0o755)
+            scenes = [Scene(0, "00:00", "A", (), True)]
+            plan = build_plan(scenes, 100.0)
+            playable = next(r for r in plan if r.kind == "scene")
+            calls = {"popen": 0}
+
+            def fake_popen(*args, **kwargs):
+                calls["popen"] += 1
+                return game_proc if calls["popen"] == 1 else ff_proc
+
+            markers = {"calls": 0}
+
+            def fake_wait(*args, **kwargs):
+                markers["calls"] += 1
+                if markers["calls"] == 2:
+                    raise RuntimeError("timeout waiting for phase=Done")
+
+            with mock.patch("tools.record_demo.pick_display", return_value=":99"), \
+                 mock.patch("tools.record_demo._xvfb", fake_xvfb), \
+                 mock.patch("tools.record_demo.subprocess.Popen", side_effect=fake_popen), \
+                 mock.patch("tools.record_demo.wait_for_log_marker", side_effect=fake_wait), \
+                 mock.patch("tools.record_demo.time.sleep"):
+                with self.assertRaisesRegex(RuntimeError, "logging|log:"):
+                    record_all(root, out, scenes, [playable], CaptureConfig(), binary, log=lambda m: None)
+            self.assertTrue(game_proc.terminated)
+            self.assertEqual(ff_proc.stdin.getvalue(), b"q\n")
+            self.assertEqual(xvfb_events, ["enter", "exit"])
+
     def test_finalize_plan_compresses_slow_playable_capture_to_sim_time(self):
         scenes = parse_scenes(ROOT / "src/scenes/mod.rs")
         plan = build_plan(scenes, 300.0)
@@ -218,6 +359,69 @@ class RecordingPlanTests(unittest.TestCase):
         scenes = parse_scenes(ROOT / "src/scenes/mod.rs")
         with self.assertRaises(ValueError):
             build_plan(scenes, 10.0)
+
+
+class ExportVerificationTests(unittest.TestCase):
+    def _make_video(self, path: Path, source: str, fps: int = 15) -> None:
+        proc = subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                source,
+                "-t",
+                "1",
+                "-r",
+                str(fps),
+                "-c:v",
+                "libx264",
+                "-pix_fmt",
+                "yuv420p",
+                str(path),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_verify_export_rejects_wrong_fps(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            video = root / "v.mp4"
+            self._make_video(video, "testsrc=s=64x36:d=1:r=15", fps=15)
+            with self.assertRaisesRegex(RuntimeError, "fps"):
+                verify_export(video, 1.0, root / "out", width=64, height=36, fps=30)
+
+    def test_verify_export_rejects_black_video_frames(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            video = root / "black.mp4"
+            self._make_video(video, "color=c=black:s=64x36:d=1:r=15", fps=15)
+            with self.assertRaisesRegex(RuntimeError, "black|blank|uniform"):
+                verify_export(video, 1.0, root / "out", width=64, height=36, fps=15)
+
+    def test_verify_export_rejects_wrong_duration_and_resolution(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            video = root / "v.mp4"
+            self._make_video(video, "testsrc=s=64x36:d=1:r=15", fps=15)
+            with self.assertRaises(RuntimeError) as ctx:
+                verify_export(video, 300.0, root / "out", width=640, height=360, fps=15)
+            msg = str(ctx.exception)
+            self.assertIn("duration", msg)
+            self.assertIn("resolution", msg)
+
+    def test_export_movie_raises_when_output_missing(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            ok = mock.Mock(returncode=0, stdout='{"id":"file.exportMedia","ok":true}\n', stderr="")
+            with mock.patch("tools.record_demo.subprocess.run", return_value=ok):
+                with self.assertRaisesRegex(RuntimeError, "did not produce"):
+                    export_movie(root / "p.fcproj", root / "out.mp4", root / "build.log")
 
 
 class FilmCraftAssemblyTests(unittest.TestCase):

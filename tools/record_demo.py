@@ -37,9 +37,15 @@ def _unescape(text: str) -> str:
 
 def parse_scenes(path: Path) -> list[Scene]:
     source = Path(path).read_text(encoding="utf-8")
-    blocks = re.findall(r"SceneInfo\s*\{(.*?)\n\s*\},", source, flags=re.S)
+    array = re.search(r"pub\s+const\s+SCENES\b.*?=\s*&\[(.*?)\];", source, flags=re.S)
+    if not array:
+        raise ValueError(f"{path}: SCENES array not found")
+    body = array.group(1)
+    blocks = re.findall(r"SceneInfo\s*\{(.*?)\}", body, flags=re.S)
     if not blocks:
         raise ValueError(f"{path}: no SceneInfo entries found")
+    if len(re.findall(r"\bSceneInfo\s*\{", body)) != len(blocks):
+        raise ValueError(f"{path}: malformed SceneInfo entry")
     scenes: list[Scene] = []
     for index, block in enumerate(blocks):
         time_m = re.search(rf"time:\s*{_STRING}", block)
@@ -110,8 +116,8 @@ def temporary_settings(
         f"audio_device = {audio_device}\n"
         "master_volume = 1.0\n"
     )
-    path.write_text(text, encoding="utf-8")
     try:
+        path.write_text(text, encoding="utf-8")
         yield
     finally:
         if original is None:
@@ -301,9 +307,16 @@ def finalize_plan(
     if cards:
         card_seconds = allocate_card_seconds(target_seconds, fixed, len(cards))
         for rec in cards:
-            rec.raw_seconds = CARD_RAW_SECONDS
+            raw = rec.raw_seconds if rec.raw_seconds > 0 else CARD_RAW_SECONDS
+            rec.raw_seconds = raw
             rec.final_seconds = card_seconds
-            rec.speed = CARD_RAW_SECONDS / card_seconds * 100.0
+            rec.speed = raw / card_seconds * 100.0
+    else:
+        if abs(fixed - target_seconds) > 1e-6:
+            raise ValueError(
+                f"no card scenes available to adjust timeline to target {target_seconds:.2f}s "
+                f"(fixed {fixed:.2f}s)"
+            )
     for rec in out:
         if rec.kind in ("title", "end"):
             rec.source_in = 0.0
@@ -403,8 +416,6 @@ def record_all(
 ) -> list[Recording]:
     clips_dir = Path(output_dir) / "clips"
     clips_dir.mkdir(parents=True, exist_ok=True)
-    logs_dir = Path(output_dir) / "clips"
-    logs_dir.mkdir(parents=True, exist_ok=True)
     binary = Path(binary)
     if not binary.is_file():
         raise FileNotFoundError(f"game binary not found: {binary}")
@@ -485,12 +496,16 @@ def record_all(
                 ffmpeg_proc = None
                 _terminate(game_proc)
                 game_proc = None
-            except Exception as exc:
+            except BaseException as exc:
                 if ffmpeg_proc is not None:
                     _stop_ffmpeg(ffmpeg_proc)
                 if game_proc is not None:
                     _terminate(game_proc)
-                raise RuntimeError(f"recording failed for {rec.label}: {exc}; log: {game_log}") from exc
+                if isinstance(exc, Exception):
+                    raise RuntimeError(
+                        f"recording failed for {rec.label}: {exc}; log: {game_log}"
+                    ) from exc
+                raise
             finally:
                 game_out.close()
 
@@ -699,24 +714,11 @@ def assemble_with_filmcraft(
         "EVERWORLD: PRISON DEMO", recordings, imported, width, height, fps
     )
     placement = [c for c in follow_up if c["id"] != "clip.speedDuration"]
-    with commands_path.open("w", encoding="utf-8") as out:
-        for command in initial + follow_up:
-            out.write(json.dumps(command, ensure_ascii=False) + "\n")
     _invoke_filmcraft(
         ["--project", str(project), "--save", "run", "-"], placement, log_path
     )
 
-    inspect = subprocess.run(
-        FILMCRAFT + ["--project", str(project), "inspect", "sequence"],
-        capture_output=True,
-        text=True,
-    )
-    with Path(log_path).open("a", encoding="utf-8") as log:
-        log.write("$ filmcraft-cli inspect sequence\n")
-        log.write(inspect.stdout + inspect.stderr)
-    if inspect.returncode != 0:
-        raise RuntimeError(f"FilmCraft inspect failed: {inspect.stderr or inspect.stdout}")
-    sequence = json.loads(inspect.stdout)
+    sequence = _inspect_sequence(project, log_path)
     v1_names = {
         item.get("name"): item.get("clip")
         for track in sequence.get("video", [])
@@ -744,7 +746,60 @@ def assemble_with_filmcraft(
             speed_commands,
             log_path,
         )
+    all_commands = initial + placement + speed_commands
+    with commands_path.open("w", encoding="utf-8") as out:
+        for command in all_commands:
+            out.write(json.dumps(command, ensure_ascii=False) + "\n")
+
+    sequence = _inspect_sequence(project, log_path)
+    v1_items = sorted(
+        (
+            item
+            for track in sequence.get("video", [])
+            if track.get("name") == "Video 1"
+            for item in track.get("items", [])
+        ),
+        key=lambda item: item.get("start", 0),
+    )
+    if len(v1_items) != len(recordings):
+        raise RuntimeError(
+            f"timeline has {len(v1_items)} V1 clips, expected {len(recordings)}"
+        )
+    expected_start = 0.0
+    for item, rec in zip(v1_items, recordings):
+        if item.get("name") != rec.path.name:
+            raise RuntimeError(
+                f"timeline order mismatch: expected {rec.path.name}, found {item.get('name')}"
+            )
+        actual_start = item.get("start", 0) / TICKS
+        actual_duration = item.get("duration", 0) / TICKS
+        if abs(actual_start - expected_start) > 1.0 or abs(actual_duration - rec.final_seconds) > 1.0:
+            raise RuntimeError(
+                f"timeline mismatch for {rec.path.name}: start {actual_start:.2f}s "
+                f"(expected {expected_start:.2f}s), duration {actual_duration:.2f}s "
+                f"(expected {rec.final_seconds:.2f}s)"
+            )
+        expected_start += rec.final_seconds
+    actual_total = sequence.get("durationFrames", 0) / fps
+    if abs(actual_total - expected_start) > 1.0:
+        raise RuntimeError(
+            f"timeline total {actual_total:.2f}s does not match expected {expected_start:.2f}s"
+        )
     return project, commands_path
+
+
+def _inspect_sequence(project: Path, log_path: Path) -> dict:
+    inspect = subprocess.run(
+        FILMCRAFT + ["--project", str(project), "inspect", "sequence"],
+        capture_output=True,
+        text=True,
+    )
+    with Path(log_path).open("a", encoding="utf-8") as log:
+        log.write("$ filmcraft-cli inspect sequence\n")
+        log.write(inspect.stdout + inspect.stderr)
+    if inspect.returncode != 0:
+        raise RuntimeError(f"FilmCraft inspect failed: {inspect.stderr or inspect.stdout}")
+    return json.loads(inspect.stdout)
 
 
 def export_movie(
@@ -778,6 +833,41 @@ def export_movie(
     )
     if not output.is_file() or output.stat().st_size == 0:
         raise RuntimeError(f"FilmCraft export did not produce {output}")
+
+
+def frame_blank_reason(frame: Path) -> str | None:
+    proc = subprocess.run(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-i",
+            str(frame),
+            "-vf",
+            "signalstats,metadata=print:file=-",
+            "-f",
+            "null",
+            "-",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        return f"could not inspect frame ({proc.stderr.strip()})"
+    stats: dict[str, float] = {}
+    for line in proc.stdout.splitlines():
+        if "=" in line and "lavfi.signalstats." in line:
+            key, value = line.split("=", 1)
+            try:
+                stats[key.strip().rsplit(".", 1)[-1]] = float(value.strip())
+            except ValueError:
+                pass
+    if not all(k in stats for k in ("YMIN", "YMAX", "YAVG")):
+        return "missing luma statistics"
+    ymin, ymax, yavg = stats["YMIN"], stats["YMAX"], stats["YAVG"]
+    if ymax - ymin < 8 or yavg < 4 or yavg > 251:
+        return f"black/blank frame (YAVG={yavg:.1f}, range={ymin:.0f}-{ymax:.0f})"
+    return None
 
 
 def verify_export(
@@ -814,12 +904,12 @@ def verify_export(
         raise RuntimeError(f"no video stream in {output}")
     rate = video.get("r_frame_rate", "0/1")
     num, _, den = rate.partition("/")
-    fps = float(num) / float(den or 1) if float(den or 1) else 0.0
+    actual_fps = float(num) / float(den or 1) if float(den or 1) else 0.0
     meta = {
         "duration": float(data.get("format", {}).get("duration", 0.0)),
         "width": int(video.get("width", 0)),
         "height": int(video.get("height", 0)),
-        "fps": round(fps, 3),
+        "fps": round(actual_fps, 3),
         "codec": video.get("codec_name"),
     }
     errors = check_metadata(meta, expected_seconds, width=width, height=height, fps=fps)
@@ -851,6 +941,9 @@ def verify_export(
         if proc.returncode != 0 or not frame.is_file() or frame.stat().st_size == 0:
             errors.append(f"failed to extract review frame at {t:.2f}s")
         else:
+            blank_reason = frame_blank_reason(frame)
+            if blank_reason:
+                errors.append(f"review frame at {t:.2f}s: {blank_reason}")
             frames.append(str(frame))
     report = {
         "output": str(output),
@@ -983,9 +1076,7 @@ def main(argv: list[str] | None = None) -> int:
     output_dir = args.output_dir
     if not output_dir.is_absolute():
         output_dir = repo_root / output_dir
-    output_dir.mkdir(parents=True, exist_ok=True)
     clips_dir = output_dir / "clips"
-    clips_dir.mkdir(parents=True, exist_ok=True)
     plan_path = clips_dir / "plan.json"
     log_path = output_dir / "build.log"
 
@@ -1016,6 +1107,8 @@ def main(argv: list[str] | None = None) -> int:
                 audio_device=audio_monitor,
             )
             audio_setting = "default" if audio_monitor else "none"
+            output_dir.mkdir(parents=True, exist_ok=True)
+            clips_dir.mkdir(parents=True, exist_ok=True)
             with temporary_settings(
                 repo_root, args.width, args.height, audio_device=audio_setting
             ):
@@ -1037,6 +1130,8 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"[done] recorded clips and plan: {plan_path}", flush=True)
                 return 0
 
+        output_dir.mkdir(parents=True, exist_ok=True)
+        clips_dir.mkdir(parents=True, exist_ok=True)
         print(
             f"[assemble] {len(final_plan)} clips, target {target_seconds:.1f}s",
             flush=True,
@@ -1059,7 +1154,7 @@ def main(argv: list[str] | None = None) -> int:
         export_movie(project, output, log_path, width, height, fps, args.bitrate_kbps)
         print("[verify] probing export and extracting review frames…", flush=True)
         report = verify_export(
-            output, sum(r.final_seconds for r in final_plan), output_dir, width, height, fps
+            output, target_seconds, output_dir, width, height, fps
         )
         report["project"] = str(project)
         report["commands"] = str(commands_path)
