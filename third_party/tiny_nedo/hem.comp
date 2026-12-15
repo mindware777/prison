@@ -1,0 +1,240 @@
+#version 450
+// Adapted from tinyNeDO, Copyright 2026 wrong-nebula. Apache-2.0, see NOTICE.
+// Prison changes: fuse v2 into one workgroup, FP32 weights and activations,
+// analytic ring adjacency, four pooled clusters and a moving garment boundary.
+#extension GL_EXT_buffer_reference : require
+layout(local_size_x=12) in;
+const uint N = 12u, W = 32u, HIDDEN = 64u;
+const float NORM_EPS = 1e-5;
+const float MIN_LOG_SCALE = -11.5, MAX_LOG_SCALE = 0.5;
+const uint OFF_WC1_W = 9160u, OFF_WC2_W = 10216u;
+const uint OFF_W1     = 0u;
+const uint OFF_B1     = 384u;
+const uint OFF_W2     = 416u;
+const uint OFF_B2     = 1440u;
+const uint OFF_GAMMA1 = 1472u;
+const uint OFF_BETA1  = 1504u;
+
+const uint OFF_PROJ_W = 0u;
+const uint OFF_PROJ_B = 1024u;
+const uint OFF_W3 = 1056u;
+const uint OFF_B3 = 3104u;
+const uint OFF_W4 = 3168u;
+const uint OFF_B4 = 5216u;
+const uint OFF_D1_W = 5248u;
+const uint OFF_D1_B = 6272u;
+const uint OFF_D2_W = 6304u;
+const uint OFF_D2_B = 6432u;
+
+const uint OFF_S1_W = 7972u;
+const uint OFF_S1_B = 8996u;
+const uint OFF_S2_W = 9028u;
+const uint OFF_S2_B = 9156u;
+
+
+// Keep in sync with character/hem.rs. Only this prefix is transferred each tick.
+layout(buffer_reference, std430, buffer_reference_align=16) buffer Job {
+    vec4 scale_dt;
+    vec4 anchor[N];
+    vec4 pos[N];
+    vec4 velocity[N];
+    vec4 last_grad[N];
+    vec4 last_update[N];
+    float weights[11272];
+};
+layout(push_constant) uniform Params { Job job; } pc;
+#define weights pc.job.weights
+
+shared vec3 offset[N], grad[N], logScale;
+shared float v_buf[N*W], pooled[N*W], cluster[4*W], hidden[4*W], coarse_out[4*W];
+
+float s3w(uint idx) { return weights[1536u + idx]; }
+float soft_clip(float x) { return 10.0 * tanh(clamp(x * 0.1,-15.0,15.0)); }
+float safe_tanh(float x) { return tanh(clamp(x, -15.0, 15.0)); }
+float silu(float x) { return x / (1.0 + exp(-clamp(x, -20.0, 20.0))); }
+float approx_erf(float x) {
+    float s = x >= 0.0 ? 1.0 : -1.0;
+    float ax = abs(x);
+    float t = 1.0 / (1.0 + 0.3275911 * ax);
+    float poly = (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t;
+    return s * (1.0 - poly * exp(-ax * ax));
+}
+float gelu(float x) { return 0.5 * x * (1.0 + approx_erf(x * 0.7071067811865476)); }
+
+
+// Restrict three adjacent hem nodes per sector, then exchange messages on
+// the four-sector cycle. A barrier separates each of the coarse MLP layers.
+void coarse(uint i) {
+    for (uint j=i; j<4u*W; j+=N) {
+        uint first = (j/W)*3u*W+j%W;
+        cluster[j]=(v_buf[first]+v_buf[first+W]+v_buf[first+2u*W])/3.0;
+    }
+    barrier();
+    for (uint j=i; j<4u*W; j+=N) {
+        uint a=((j/W+3u)%4u)*W, b=((j/W+1u)%4u)*W;
+        float acc=weights[OFF_WC1_W+1024u+j%W];
+        for(uint k=0u;k<W;k++)
+            acc=fma(0.5*(cluster[a+k]+cluster[b+k]),weights[OFF_WC1_W+k*W+j%W],acc);
+        hidden[j]=silu(acc);
+    }
+    barrier();
+    for (uint j=i; j<4u*W; j+=N) {
+        uint a=((j/W+3u)%4u)*W, b=((j/W+1u)%4u)*W;
+        float acc=weights[OFF_WC2_W+1024u+j%W];
+        for(uint k=0u;k<W;k++)
+            acc=fma(0.5*(hidden[a+k]+hidden[b+k]),weights[OFF_WC2_W+k*W+j%W],acc);
+        coarse_out[j]=acc;
+    }
+    barrier();
+}
+
+vec3 infer(uint i, uint left, uint right, vec3 lg, vec3 lu) {
+    float norm2=0.0;
+    for(uint k=0u;k<N;k++) norm2+=dot(grad[k],grad[k]);
+    float inv_rms=inversesqrt(max(norm2/(3.0*float(N)),1e-24));
+    vec3 rg=grad[i], inv_scale=exp(-logScale);
+
+    float f[9];
+    f[0] = soft_clip(rg.x * inv_rms); f[1] = soft_clip(rg.y * inv_rms); f[2] = soft_clip(rg.z * inv_rms);
+    f[3] = soft_clip(lg.x * inv_rms); f[4] = soft_clip(lg.y * inv_rms); f[5] = soft_clip(lg.z * inv_rms);
+    f[6] = soft_clip(lu.x * inv_scale.x); f[7] = soft_clip(lu.y * inv_scale.y); f[8] = soft_clip(lu.z * inv_scale.z);
+
+    float h1[32];
+    for (uint o = 0u; o < W; ++o) {
+        float acc = float(weights[OFF_B1 + o]);
+        for (uint k = 0u; k < 9u; ++k) acc = fma(f[k], float(weights[OFF_W1 + k * W + o]), acc);
+        h1[o] = silu(acc);
+    }
+
+    float h0[32];
+    float mean = 0.0;
+    for (uint o = 0u; o < W; ++o) {
+        float acc = float(weights[OFF_B2 + o]);
+        for (uint k = 0u; k < W; ++k) acc = fma(h1[k], float(weights[OFF_W2 + k * W + o]), acc);
+        h0[o] = acc;
+        mean += acc;
+    }
+    mean *= (1.0 / 32.0);
+    float var_sum = 0.0;
+    for (uint o = 0u; o < W; ++o) { float d = h0[o] - mean; var_sum = fma(d, d, var_sum); }
+    float inv_std = inversesqrt(var_sum * (1.0 / 32.0) + NORM_EPS);
+
+    uint base = i*W;
+    for (uint o=0u;o<W;o++)
+        v_buf[base+o]=fma((h0[o]-mean)*inv_std,weights[OFF_GAMMA1+o],weights[OFF_BETA1+o]);
+    barrier();
+    coarse(i);
+    float h_ln[32], m[32];
+    for (uint c=0u;c<W;c++) m[c]=0.5*(v_buf[left*W+c]+v_buf[right*W+c]);
+    uint cbase = (i/3u)*W;
+    float r[32], rm = 0.0;
+    for (uint o = 0u; o < W; ++o) {
+        float acc = (h0[o] + coarse_out[cbase + o]) + s3w(OFF_PROJ_B + o);
+        for (uint k = 0u; k < W; ++k) acc += m[k] * s3w(OFF_PROJ_W + k * W + o);
+        r[o] = acc; rm += acc;
+    }
+    rm *= (1.0 / 32.0);
+    float rv = 0.0; for (uint o = 0u; o < W; ++o) { float d = r[o] - rm; rv += d * d; }
+    float ris = inversesqrt(rv * (1.0 / 32.0) + NORM_EPS);
+    float r_ln[32]; for (uint o = 0u; o < W; ++o) r_ln[o] = (r[o] - rm) * ris;
+
+    float mid[64];
+    for (uint o = 0u; o < HIDDEN; ++o) {
+        float acc = s3w(OFF_B3 + o);
+        for (uint k = 0u; k < W; ++k) acc += r_ln[k] * s3w(OFF_W3 + k * HIDDEN + o);
+        mid[o] = gelu(acc);
+    }
+    float ho[32], hm = 0.0;
+    for (uint o = 0u; o < W; ++o) {
+        float acc = r[o] + s3w(OFF_B4 + o);
+        for (uint k = 0u; k < HIDDEN; ++k) acc += mid[k] * s3w(OFF_W4 + k * W + o);
+        ho[o] = acc; hm += acc;
+    }
+    hm *= (1.0 / 32.0);
+    float hv = 0.0; for (uint o = 0u; o < W; ++o) { float d = ho[o] - hm; hv += d * d; }
+    float his = inversesqrt(hv * (1.0 / 32.0) + NORM_EPS);
+    for (uint o = 0u; o < W; ++o) h_ln[o] = (ho[o] - hm) * his;
+
+    float dh[32];
+    for (uint o = 0u; o < W; ++o) {
+        float acc = s3w(OFF_D1_B + o);
+        for (uint k = 0u; k < W; ++k) acc += h_ln[k] * s3w(OFF_D1_W + k * W + o);
+        dh[o] = silu(acc);
+    }
+    vec3 d3 = vec3(s3w(OFF_D2_B), s3w(OFF_D2_B + 1u), s3w(OFF_D2_B + 2u));
+    for (uint k = 0u; k < W; ++k) {
+        uint row = OFF_D2_W + k * 4u;
+        d3 += dh[k] * vec3(s3w(row), s3w(row + 1u), s3w(row + 2u));
+    }
+
+    for (uint o=0u;o<W;o++) pooled[base+o]=h_ln[o];
+    barrier();
+    if (i==0u) {
+        float avg[32];
+        for (uint c=0u;c<W;c++) {
+            float total=0.0;
+            for(uint j=0u;j<N;j++) total+=pooled[j*W+c];
+            avg[c]=total/float(N);
+        }
+        float sh[32];
+        for (uint o = 0u; o < W; ++o) {
+            float acc = float(weights[OFF_S1_B + o]);
+            for (uint k = 0u; k < W; ++k) acc = fma(avg[k], float(weights[OFF_S1_W + k * W + o]), acc);
+            sh[o] = silu(acc);
+        }
+        vec3 z = vec3(float(weights[OFF_S2_B]), float(weights[OFF_S2_B + 1u]), float(weights[OFF_S2_B + 2u]));
+        for (uint k = 0u; k < W; ++k) {
+            float v = sh[k];
+            uint row = OFF_S2_W + k * 4u;
+            z.x = fma(v, float(weights[row]), z.x);
+            z.y = fma(v, float(weights[row + 1u]), z.y);
+            z.z = fma(v, float(weights[row + 2u]), z.z);
+        }
+        vec3 ctrl = vec3(2.0 * safe_tanh(z.x * 0.5) - 1.0,
+                         2.0 * safe_tanh(z.y * 0.5) - 1.0,
+                         2.0 * safe_tanh(z.z * 0.5) - 1.0);
+        vec3 next_ls = clamp(logScale + ctrl, vec3(MIN_LOG_SCALE), vec3(MAX_LOG_SCALE));
+        logScale=next_ls;
+    }
+    barrier();
+    return exp(logScale)*tanh(clamp(d3,vec3(-15),vec3(15)));
+}
+
+vec3 limitOffset(vec3 v) {
+    return v*min(1.0,0.024/max(length(v),1e-8));
+}
+
+void main() {
+    uint i=gl_LocalInvocationID.x, left=(i+N-1u)%N, right=(i+1u)%N;
+    if(i==0u) logScale=pc.job.scale_dt.xyz;
+    float dt=pc.job.scale_dt.w;
+    vec3 prev=pc.job.pos[i].xyz, target=pc.job.anchor[i].xyz;
+    vec3 lg=pc.job.last_grad[i].xyz, lu=pc.job.last_update[i].xyz;
+    vec3 pred=limitOffset(prev-target+dt*exp(-7.0*dt)*pc.job.velocity[i].xyz
+                          +dt*dt*vec3(0,-2.4,0));
+    offset[i]=pred;
+    barrier();
+    // Implicit Euler energy in moving coordinates: inertia, tether and
+    // adjacent displacement differences. Each neural step stays inside a
+    // local descent bound to limit overshoot on out-of-training motions.
+    float tether=540.0*dt*dt, edge=220.0*dt*dt;
+    for(int iter=0;iter<5;iter++) {
+        vec3 x=offset[i];
+        vec3 g=(x-pred)+tether*x+edge*(2.0*x-offset[left]-offset[right]);
+        grad[i]=g;
+        barrier();
+        vec3 stepDir=infer(i,left,right,lg,lu);
+        float descent=max(0.0,-dot(g,stepDir));
+        float fraction=min(1.0,descent/max(1e-20,(1.0+tether+4.0*edge)*dot(stepDir,stepDir)));
+        offset[i]=limitOffset(x+fraction*stepDir);
+        lg=g;
+        lu=offset[i]-x;
+        barrier();
+    }
+    vec3 pos=target+offset[i];
+    pc.job.pos[i]=vec4(pos,length(offset[i]-pred));
+    pc.job.velocity[i]=vec4((pos-prev)/dt,0);
+    pc.job.last_grad[i]=vec4(lg,0);
+    pc.job.last_update[i]=vec4(lu,0);
+    if(i==0u) pc.job.scale_dt=vec4(logScale,dt);
+}

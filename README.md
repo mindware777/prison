@@ -4,7 +4,49 @@
 
 - 엔진: **ATLAS** (Rust + Vulkan 1.3), PC 타겟 — Godot 4.6에서 전환
 - 목표: GTA6에 가까운 환경 비주얼, 감옥 블록/야드에서 시작해 도시로 확장
-- 현재 단계: Fab 에셋 라이브러리 구축 + ATLAS GLB 임포트/쿡 검증
+- 현재 단계: **EVERWORLD: PRISON 데모** — 장면 1~7 전부 플레이 가능 (선택이 다음 장면으로 이어짐, 그래픽은 블록아웃)
+- 언어: 영어 기본 내장, 한국어는 설정에서 고르면 언어 팩을 내려받고 재시작 후 적용
+
+## 실행
+
+```bash
+python3 tools/make_fonts.py   # 최초 1회: NotoSansKR 가변 폰트 → Regular/Medium/Bold 정적 인스턴스 (fontTools 필요)
+cargo run --release           # ../atlas 엔진을 경로 의존성으로 빌드
+```
+
+| 키 | 동작 |
+|---|---|
+| `↑ ↓` · `Enter` | 메뉴 선택 (타이틀: 시작 / 설정 / 종료) |
+| `N` / `B` / `R` | 다음 장면 / 이전 장면 / 다시 시작 |
+| `1` `2` `3` 또는 `↑ ↓` + `Enter` | 대화 선택지 |
+| `Space` | 인트로 건너뛰기 |
+| `WASD` · 마우스 · `Shift` · `E` | 이동 · 시점 · 달리기 · 상호작용 |
+| `F1` | HUD 켜기/끄기 (영상 촬영용) |
+| `F3` | 인구 시뮬레이션 오버레이 (전 수감자·간수 지도, LOD 단계, 비용) |
+| `Esc` | 일시 정지 메뉴 (계속 / 설정 / 타이틀 / 종료) |
+
+언어·해상도·음량은 **설정** 메뉴에서 바꾸고 `settings.cfg`에 저장되며, 해상도처럼 **재시작 후 적용**된다.
+한국어를 고르면 `lang/ko.lang`을 GitHub(`raw.githubusercontent.com/mindware777/prison/main/lang/`)에서 받아
+검증한 뒤 사용자 데이터 폴더(`~/.local/share/prison/lang/`, Windows `%APPDATA%\prison\lang\`)에 설치한다.
+수직동기·오디오 장치(`vsync`, `audio_device`)는 `settings.cfg`에서 직접 바꾼다.
+Linux는 ALSA(`libasound2`, PipeWire/PulseAudio 환경이면 그쪽으로 연결), Windows는 WASAPI로 소리를 낸다.
+장면 설명은 [docs/first-scene.md](docs/first-scene.md)(장면 1)와 [docs/demo.md](docs/demo.md)(장면 2~7, 선택과 결과, 언어 팩), 필요한 엔진 그래픽 기능은
+[docs/graphics-todo.md](docs/graphics-todo.md), 교도소 전체 NPC 시뮬레이션 구조는
+[docs/sim-architecture.md](docs/sim-architecture.md) (`prison --sim-bench`로 렌더러 없이 하루를 돌려 볼 수 있다).
+
+## 데모 자동 녹화
+
+```bash
+python3 tools/record_demo.py
+```
+
+현재 데모 순서대로 게임을 자동 진행하며 녹화하고, FilmCraft CLI로 약 5분짜리
+`demo/everworld-prison-demo.mp4`와 편집 가능한 `demo/everworld-prison-demo.fcproj`를 만든다.
+기본값은 빠른 초안용 640×360 · 15fps · 900kbps이며, `--width 1920 --height 1080 --fps 30 --bitrate-kbps 12000`으로 고화질 출력도 가능하다.
+원본 구간 클립·로그는 `demo/clips/`, FilmCraft 명령 로그는 `demo/build.log`,
+검증 결과는 `demo/verification.json`에 남는다. 주요 옵션: `--target-seconds 300`,
+`--output-dir demo`, `--width 640`, `--height 360`, `--fps 15`, `--bitrate-kbps 900`,
+`--record-only`, `--assemble-only`, `--timescale 1.0`, `--audio`, `--build`.
 
 ## 에셋
 
@@ -32,10 +74,9 @@ python3 tools/fetch_fab.py --png       # + ATLAS용 PNG 텍스처 변환
 ## ATLAS 임포트 상태
 
 - 네이티브 glTF/GLB 임포터: `atlas-asset/src/gltf.rs`
-- 지원: 메시, base color 텍스처, 노드 TRS 애니메이션
-- 미지원: 스킨/모프타깃, normal/roughness/metallic 텍스처, FBX
+- 지원: 메시, base color 텍스처(PNG/baseline JPEG), 노드 TRS 애니메이션, **스킨**(JOINTS/WEIGHTS, 역바인드)
+- 미지원: 모프타깃, normal/roughness/metallic 텍스처, progressive JPEG, FBX
 - FBX는 바이너리면 `tools/fbx_to_glb.py`(Blender), ASCII면 Assimp + 후처리 도구로 GLB 변환
-- ATLAS의 PNG 전용 디코더 때문에 JPEG 베이스컬러는 `tools/glb_png.py`로 변환
 
 ## 다음 단계
 

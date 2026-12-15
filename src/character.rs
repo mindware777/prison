@@ -1,0 +1,506 @@
+//! Characters: skinned rigs, a shared motion library retargeted from the
+//! KinemIQ (UE mannequin) clips, and a crossfading animator.
+
+mod avatar;
+mod hem;
+pub use avatar::player_rig;
+
+use std::collections::HashMap;
+
+use atlas::asset::ModelData;
+use atlas::math::{DVec3, Mat4, Quat, Vec3};
+use atlas::render::{DrawParams, Model, Pose, Renderer, Retarget, RootMotion, SkinnedInstance};
+use atlas::{info, warn};
+
+use crate::assets::{Assets, CHARACTER_TEXTURES};
+
+const KINEMIQ: &str = "animations/kinemiq/glb";
+
+/// UE mannequin → 3ds Max Biped (Free Nomad "Scavenger_ ..." bones).
+/// Root first; for each limb the next listed bone gives its direction.
+const UE_TO_BIPED: &[(&str, &str)] = &[
+    ("pelvis", "Pelvis"),
+    ("spine_01", "Spine"),
+    ("spine_03", "Spine1"),
+    ("neck_01", "Neck"),
+    ("Head", "Head"),
+    ("thigh_l", "L Thigh"),
+    ("calf_l", "L Calf"),
+    ("foot_l", "L Foot"),
+    ("ball_l", "L Toe0"),
+    ("thigh_r", "R Thigh"),
+    ("calf_r", "R Calf"),
+    ("foot_r", "R Foot"),
+    ("ball_r", "R Toe0"),
+    ("clavicle_l", "L Clavicle"),
+    ("upperarm_l", "L UpperArm"),
+    ("lowerarm_l", "L Forearm"),
+    ("hand_l", "L Hand"),
+    ("middle_01_l", "L Finger2"),
+    ("middle_02_l", "L Finger21"),
+    ("middle_03_l", "L Finger22"),
+    ("index_01_l", "L Finger1"),
+    ("index_02_l", "L Finger11"),
+    ("index_03_l", "L Finger12"),
+    ("ring_01_l", "L Finger3"),
+    ("ring_02_l", "L Finger31"),
+    ("ring_03_l", "L Finger32"),
+    ("pinky_01_l", "L Finger4"),
+    ("pinky_02_l", "L Finger41"),
+    ("pinky_03_l", "L Finger42"),
+    ("thumb_01_l", "L Finger0"),
+    ("thumb_02_l", "L Finger01"),
+    ("thumb_03_l", "L Finger02"),
+    ("clavicle_r", "R Clavicle"),
+    ("upperarm_r", "R UpperArm"),
+    ("lowerarm_r", "R Forearm"),
+    ("hand_r", "R Hand"),
+    ("middle_01_r", "R Finger2"),
+    ("middle_02_r", "R Finger21"),
+    ("middle_03_r", "R Finger22"),
+    ("index_01_r", "R Finger1"),
+    ("index_02_r", "R Finger11"),
+    ("index_03_r", "R Finger12"),
+    ("ring_01_r", "R Finger3"),
+    ("ring_02_r", "R Finger31"),
+    ("ring_03_r", "R Finger32"),
+    ("pinky_01_r", "R Finger4"),
+    ("pinky_02_r", "R Finger41"),
+    ("pinky_03_r", "R Finger42"),
+    ("thumb_01_r", "R Finger0"),
+    ("thumb_02_r", "R Finger01"),
+    ("thumb_03_r", "R Finger02"),
+];
+
+/// UE mannequin → Mixamo ("mixamorig:" prefix added on lookup).
+const UE_TO_MIXAMO: &[(&str, &str)] = &[
+    ("pelvis", "Hips"),
+    ("spine_01", "Spine"),
+    ("spine_02", "Spine1"),
+    ("spine_03", "Spine2"),
+    ("neck_01", "Neck"),
+    ("Head", "Head"),
+    ("thigh_l", "LeftUpLeg"),
+    ("calf_l", "LeftLeg"),
+    ("foot_l", "LeftFoot"),
+    ("ball_l", "LeftToeBase"),
+    ("thigh_r", "RightUpLeg"),
+    ("calf_r", "RightLeg"),
+    ("foot_r", "RightFoot"),
+    ("ball_r", "RightToeBase"),
+    ("clavicle_l", "LeftShoulder"),
+    ("upperarm_l", "LeftArm"),
+    ("lowerarm_l", "LeftForeArm"),
+    ("hand_l", "LeftHand"),
+    ("middle_01_l", "LeftHandMiddle1"),
+    ("middle_02_l", "LeftHandMiddle2"),
+    ("middle_03_l", "LeftHandMiddle3"),
+    ("index_01_l", "LeftHandIndex1"),
+    ("index_02_l", "LeftHandIndex2"),
+    ("index_03_l", "LeftHandIndex3"),
+    ("ring_01_l", "LeftHandRing1"),
+    ("ring_02_l", "LeftHandRing2"),
+    ("ring_03_l", "LeftHandRing3"),
+    ("pinky_01_l", "LeftHandPinky1"),
+    ("pinky_02_l", "LeftHandPinky2"),
+    ("pinky_03_l", "LeftHandPinky3"),
+    ("thumb_01_l", "LeftHandThumb1"),
+    ("thumb_02_l", "LeftHandThumb2"),
+    ("thumb_03_l", "LeftHandThumb3"),
+    ("clavicle_r", "RightShoulder"),
+    ("upperarm_r", "RightArm"),
+    ("lowerarm_r", "RightForeArm"),
+    ("hand_r", "RightHand"),
+    ("middle_01_r", "RightHandMiddle1"),
+    ("middle_02_r", "RightHandMiddle2"),
+    ("middle_03_r", "RightHandMiddle3"),
+    ("index_01_r", "RightHandIndex1"),
+    ("index_02_r", "RightHandIndex2"),
+    ("index_03_r", "RightHandIndex3"),
+    ("ring_01_r", "RightHandRing1"),
+    ("ring_02_r", "RightHandRing2"),
+    ("ring_03_r", "RightHandRing3"),
+    ("pinky_01_r", "RightHandPinky1"),
+    ("pinky_02_r", "RightHandPinky2"),
+    ("pinky_03_r", "RightHandPinky3"),
+    ("thumb_01_r", "RightHandThumb1"),
+    ("thumb_02_r", "RightHandThumb2"),
+    ("thumb_03_r", "RightHandThumb3"),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Motion {
+    IdleRelaxed,
+    IdleSitting,
+    IdleArmsFolded,
+    IdleTalking,
+    SitDown,
+    StandUp,
+    Walk,
+    WalkFormal,
+    Jog,
+    Interact,
+    PickUp,
+}
+
+impl Motion {
+    fn file(self) -> &'static str {
+        match self {
+            Motion::IdleRelaxed => "Idle_relaxed",
+            Motion::IdleSitting => "Idle_sitting",
+            Motion::IdleArmsFolded => "Idle_arms_folded_waiting",
+            Motion::IdleTalking => "Idle_talking",
+            Motion::SitDown => "Action_sit_down",
+            Motion::StandUp => "Action_stand_up_from_sitting",
+            Motion::Walk => "Walk_forwards",
+            Motion::WalkFormal => "Walk_formal",
+            Motion::Jog => "Run_jog_forwards",
+            Motion::Interact => "Action_interact",
+            Motion::PickUp => "Action_pick_up_from_a_table",
+        }
+    }
+
+    pub fn looping(self) -> bool {
+        !matches!(self, Motion::SitDown | Motion::StandUp | Motion::Interact | Motion::PickUp)
+    }
+
+    /// Locomotion clips are played in place; the game moves the body.
+    fn root_motion(self) -> RootMotion {
+        match self {
+            Motion::Walk | Motion::WalkFormal | Motion::Jog | Motion::IdleRelaxed | Motion::IdleArmsFolded | Motion::IdleTalking | Motion::Interact => RootMotion::InPlace,
+            _ => RootMotion::Keep,
+        }
+    }
+
+    pub const ALL: [Motion; 11] = [
+        Motion::IdleRelaxed,
+        Motion::IdleSitting,
+        Motion::IdleArmsFolded,
+        Motion::IdleTalking,
+        Motion::SitDown,
+        Motion::StandUp,
+        Motion::Walk,
+        Motion::WalkFormal,
+        Motion::Jog,
+        Motion::Interact,
+        Motion::PickUp,
+    ];
+}
+
+/// The UE mannequin skeleton with every clip remapped onto its nodes.
+pub struct Library {
+    pub skeleton: Model,
+    clips: HashMap<Motion, usize>,
+}
+
+impl Library {
+    pub fn load(r: &mut Renderer, a: &Assets) -> Result<Self, String> {
+        let mut skeleton = a.model(r, &format!("{KINEMIQ}/KinemIQ_Mannequin.glb"), 256)?;
+        skeleton.animations.clear();
+        let mut clips = HashMap::new();
+        for m in Motion::ALL {
+            let path = format!("{KINEMIQ}/GLB/{}.glb", m.file());
+            let data: ModelData = match a.model_data(&path, 0) {
+                Ok(d) => d,
+                Err(e) => {
+                    warn!("motion {m:?}: {e}");
+                    continue;
+                }
+            };
+            let Some(mut anim) = data.animations.into_iter().next() else { continue };
+            // Clip files carry their own node list: remap by name.
+            anim.channels.retain_mut(|c| match skeleton.node(&data.nodes[c.node as usize].name) {
+                Some(n) => {
+                    c.node = n as u32;
+                    true
+                }
+                None => false,
+            });
+            clips.insert(m, skeleton.animations.len());
+            skeleton.animations.push(anim);
+        }
+        info!("motion library: {} clips", clips.len());
+        Ok(Self { skeleton, clips })
+    }
+
+    pub fn duration(&self, m: Motion) -> f32 {
+        self.clips.get(&m).map_or(1.0, |&i| self.skeleton.animations[i].duration)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Skeleton {
+    Biped,
+    Mixamo,
+}
+
+/// A character model plus how library motions map onto it.
+pub struct Rig {
+    pub model: Model,
+    retarget: Retarget,
+    hem: Option<hem::Binding>,
+    /// Uniform scale bringing the model to its intended height.
+    pub scale: f32,
+    /// Rotation turning the model's rest facing to +Z.
+    face: Quat,
+    /// The model's own clips by name (e.g. Mixamo "Walking").
+    own: HashMap<String, usize>,
+    /// Hips/pelvis node, for baking root motion.
+    root: Option<usize>,
+}
+
+impl Rig {
+    pub fn new(model: Model, lib: &Library, skeleton: Skeleton, height: f32) -> Self {
+        let owned: Vec<(String, String)> = match skeleton {
+            Skeleton::Biped => UE_TO_BIPED.iter().map(|(s, d)| (s.to_string(), format!("Scavenger_ {d}"))).collect(),
+            Skeleton::Mixamo => UE_TO_MIXAMO.iter().map(|(s, d)| (s.to_string(), format!("mixamorig:{d}"))).collect(),
+        };
+        let pairs: Vec<(&str, &str)> = owned.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        // Mixamo has one more spine joint than Biped. Locate by role.
+        let thigh = |name: &str| *pairs.iter().find(|(src, _)| *src == name).expect("missing thigh mapping");
+        let thighs = [thigh("thigh_l"), thigh("thigh_r")];
+        let retarget = Retarget::new(&lib.skeleton, &model, &pairs, thighs);
+        info!("rig {}: {} of {} bones mapped", model.name, retarget.mapped(), pairs.len());
+
+        // Facing from the rest pose: right = R thigh - L thigh.
+        let pos = |name: &str| model.node(name).map(|i| model.bind_world(i).translation());
+        let mut face = Quat::IDENTITY;
+        if let (Some(l), Some(r)) = (pos(thighs[0].1), pos(thighs[1].1)) {
+            let right = Vec3::new(r.x - l.x, 0.0, r.z - l.z).normalize_or_zero();
+            let fwd = Vec3::Y.cross(right);
+            if fwd != Vec3::ZERO {
+                face = Quat::from_rotation_arc(fwd, Vec3::Z);
+            }
+        }
+        let size = model.size().y.max(0.01);
+        let own = model.animations.iter().enumerate().map(|(i, a)| (a.name.clone(), i)).collect();
+        let root = model.node(pairs[0].1);
+        Self { hem: None, scale: height / size, model, retarget, face, own, root }
+    }
+
+    pub fn own_clip(&self, name: &str) -> Option<usize> {
+        self.own.get(name).copied()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Clip {
+    Lib(Motion),
+    /// One of the rig's own animations, looping.
+    Own(usize),
+}
+
+pub struct Character {
+    pub rig: usize,
+    pub pos: Vec3,
+    pub yaw: f32,
+    pub tint: [f32; 4],
+    skinned: SkinnedInstance,
+    cloth: hem::Cloth,
+    pose: Pose,
+    src: Pose,
+    clip: Clip,
+    time: f32,
+    speed: f32,
+    fade: Option<(Pose, f32, f32)>,
+    /// Hide meshes (e.g. a backpack) by part index.
+    pub hidden: Vec<usize>,
+}
+
+impl Character {
+    pub fn new(r: &mut Renderer, rigs: &[Rig], lib: &Library, rig: usize, pos: Vec3, yaw: f32, clip: Clip) -> Result<Self, String> {
+        let model = &rigs[rig].model;
+        let skinned = r.create_skinned(model).map_err(|e| e.to_string())?;
+        Ok(Self {
+            rig,
+            pos,
+            yaw,
+            tint: [1.0; 4],
+            skinned,
+            cloth: hem::Cloth::new(),
+            pose: Pose::new(model),
+            src: Pose::new(&lib.skeleton),
+            clip,
+            time: 0.0,
+            speed: 1.0,
+            fade: None,
+            hidden: Vec::new(),
+        })
+    }
+
+    pub fn clip(&self) -> Clip {
+        self.clip
+    }
+
+    pub fn clip_time(&self) -> f32 {
+        self.time
+    }
+
+    /// Switches clips with a crossfade (no-op if already playing it).
+    pub fn play(&mut self, clip: Clip, fade: f32) {
+        if self.clip == clip {
+            return;
+        }
+        self.fade = (fade > 0.0).then(|| (self.pose.clone(), 0.0, fade));
+        self.clip = clip;
+        self.time = 0.0;
+    }
+
+    /// Restarts even if the clip is already playing.
+    pub fn restart(&mut self, clip: Clip, fade: f32) {
+        self.fade = (fade > 0.0).then(|| (self.pose.clone(), 0.0, fade));
+        self.clip = clip;
+        self.time = 0.0;
+    }
+
+    pub fn set_speed(&mut self, speed: f32) {
+        self.speed = speed;
+    }
+
+    /// True once a one-shot clip has played to its end.
+    pub fn finished(&self, lib: &Library) -> bool {
+        match self.clip {
+            Clip::Lib(m) => !m.looping() && self.time >= lib.duration(m),
+            Clip::Own(_) => false,
+        }
+    }
+
+    pub fn update(&mut self, rigs: &[Rig], lib: &Library, dt: f32) {
+        self.time += dt * self.speed;
+        let rig = &rigs[self.rig];
+        let model = &rig.model;
+        match self.clip {
+            Clip::Lib(m) => {
+                if let Some(&a) = lib.clips.get(&m) {
+                    self.src.reset(&lib.skeleton);
+                    self.src.sample(&lib.skeleton, a, self.time, m.looping());
+                    self.src.update_world(&lib.skeleton);
+                    self.pose.reset(model);
+                    rig.retarget.apply(&self.src, model, &mut self.pose, m.root_motion());
+                }
+            }
+            Clip::Own(a) => {
+                self.pose.reset(model);
+                self.pose.sample(model, a, self.time, true);
+            }
+        }
+        if let Some((from, t, dur)) = &mut self.fade {
+            *t += dt;
+            let k = (*t / *dur).clamp(0.0, 1.0);
+            let k = k * k * (3.0 - 2.0 * k);
+            self.pose.blend_from(from, k);
+            if *t >= *dur {
+                self.fade = None;
+            }
+        }
+        self.pose.update_world(model);
+    }
+
+    /// After animation, before submitting the skinned draw.
+    pub fn update_cloth(&mut self, r: &mut Renderer, rigs: &[Rig], dt: f32) {
+        let matrix = self.matrix(rigs);
+        self.cloth.solve(r, &rigs[self.rig], &mut self.pose, matrix, dt);
+    }
+
+    pub fn matrix(&self, rigs: &[Rig]) -> Mat4 {
+        let rig = &rigs[self.rig];
+        Mat4::from_scale_rotation_translation(Vec3::splat(rig.scale), Quat::from_rotation_y(self.yaw) * rig.face, self.pos)
+    }
+
+    /// Seat placement and animation probes work with either rig family.
+    pub fn hips(&self, rigs: &[Rig]) -> Option<Vec3> {
+        let i = rigs[self.rig].root?;
+        Some(self.matrix(rigs).transform_point3(self.pose.world[i].translation()))
+    }
+
+    pub fn draw(&mut self, r: &mut Renderer, rigs: &[Rig]) {
+        let m = self.matrix(rigs);
+        let params = DrawParams { tint: self.tint, ..Default::default() };
+        if let Err(e) = r.draw_skinned(&rigs[self.rig].model, &mut self.skinned, &self.pose, DVec3::ZERO, m, params) {
+            warn!("draw character: {e}");
+        }
+        let _ = &self.hidden;
+    }
+
+    /// Horizontal offset of the hips from where they rest in the bind pose
+    /// (world space). After a clip with root motion, add it to `pos` and
+    /// switch to an in-place clip without a crossfade.
+    pub fn root_offset(&self, rigs: &[Rig]) -> Vec3 {
+        let rig = &rigs[self.rig];
+        let Some(root) = rig.root else { return Vec3::ZERO };
+        let m = self.matrix(rigs);
+        let now = m.transform_point3(self.pose.world[root].translation());
+        let rest = m.transform_point3(rig.model.bind_world(root).translation());
+        Vec3::new(now.x - rest.x, 0.0, now.z - rest.z)
+    }
+
+    /// Moves the body to where the clip's root motion left the hips.
+    pub fn bake_root(&mut self, rigs: &[Rig]) {
+        let off = self.root_offset(rigs);
+        self.pos += off;
+    }
+
+    pub fn dispose(self, r: &mut Renderer) {
+        r.destroy_skinned(self.skinned);
+    }
+
+    /// Facing direction on the ground plane.
+    pub fn forward(&self) -> Vec3 {
+        Vec3::new(self.yaw.sin(), 0.0, self.yaw.cos())
+    }
+}
+
+/// Orange jumpsuit: recolor the Scavenger's clothing UV islands (pants,
+/// hoodie, vest) keeping their shading, and darken the cap.
+pub fn inmate_texture(data: &mut ModelData, hue: [f32; 3]) {
+    let Some(mat) = data.materials.iter().position(|_| true) else { return };
+    let Some(ti) = data.materials[mat].texture else { return };
+    let t = &mut data.textures[ti as usize];
+    let (w, h) = (t.width as f32, t.height as f32);
+    for y in 0..t.height {
+        for x in 0..t.width {
+            let (u, v) = (x as f32 / w, y as f32 / h);
+            // UV islands (from the 4K albedo layout).
+            let pants = u < 0.51 && v < 0.43;
+            let hoodie = u > 0.25 && u < 0.99 && v > 0.19 && v < 0.99 && !(u > 0.79 && v > 0.73 && v < 0.91) && !(u < 0.46 && v > 0.70);
+            let vest = u > 0.61 && v < 0.21;
+            let cap = u > 0.81 && v > 0.21 && v < 0.44;
+            if !(pants || hoodie || vest || cap) {
+                continue;
+            }
+            let o = ((y * t.width + x) * 4) as usize;
+            let px = &mut t.rgba[o..o + 3];
+            let (r, g, b) = (px[0] as f32, px[1] as f32, px[2] as f32);
+            // Skin and hands live inside some islands' bounding boxes: keep
+            // warm, saturated skin tones untouched.
+            let sat = r.max(g).max(b) - r.min(g).min(b);
+            let skin = r > g * 1.18 && g > b * 1.05 && sat > 40.0 && !pants;
+            if skin {
+                continue;
+            }
+            let lum = (0.3 * r + 0.55 * g + 0.15 * b) / 255.0;
+            let shade = (lum * 1.9).powf(1.1).min(1.6);
+            let c = if cap { [0.12, 0.12, 0.13] } else if vest { [hue[0] * 0.8, hue[1] * 0.8, hue[2] * 0.8] } else { hue };
+            for k in 0..3 {
+                px[k] = (c[k] * shade * 255.0).clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+}
+
+/// Loads the Scavenger as an inmate in an orange jumpsuit.
+pub fn load_inmate(r: &mut Renderer, a: &Assets, hue: [f32; 3], name: &str) -> Result<Model, String> {
+    let mut data = a.model_data("fab/free_nomad/Scavenger.glb", CHARACTER_TEXTURES)?;
+    // Drop the backpack mesh: inmates don't carry one.
+    for n in &mut data.nodes {
+        if n.name.contains("backpack") {
+            n.meshes.clear();
+        }
+    }
+    inmate_texture(&mut data, hue);
+    r.load_model(&data, name).map_err(|e| e.to_string())
+}
+
+pub fn load_guard(r: &mut Renderer, a: &Assets) -> Result<Model, String> {
+    a.model(r, "fab/mall_cop_animated/source/mall_cop_sf.glb", CHARACTER_TEXTURES)
+}

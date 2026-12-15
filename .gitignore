@@ -12,3 +12,13 @@ __pycache__/
 
 # Concept art / reference images stay local.
 /arts/
+
+# Rust build output, cooked asset cache, local settings
+/target/
+/cooked/
+/settings.cfg
+
+# Generated demo recordings, docs (kept local), agent workspace
+/demo/
+/docs/
+/.superpowers/

@@ -1,0 +1,1028 @@
+//! Shared gameplay for scenes 2–7: the player's third-person controller and
+//! camera, bodies for story characters and for the crowd the population
+//! simulation puts around the player, interaction points, dialogue lines
+//! and choices, objectives, the suspicion meter. A scene is a `Script` that
+//! drives all of this.
+
+use std::borrow::Cow;
+
+use atlas::audio::{Listener, PlayParams, Voice};
+use atlas::i18n::{tr, trf};
+use atlas::math::{DVec3, Vec2, Vec3};
+use atlas::render::{Camera, Color, Environment, Renderer};
+use atlas::{Engine, Key};
+
+use crate::areas::Seat;
+use crate::character::{Character, Clip, Motion};
+use crate::hud::{Objective, Ui};
+use crate::level::Aabb;
+use crate::scenes::wakeup::{RIG_GUARD, RIG_INMATE, RIG_PLAYER, World, morning};
+use crate::sfx::BUS_AMBIENCE;
+use crate::sim::Sim;
+use crate::sim::agent::{Act, Role};
+use crate::sim::memory::{Fact, FactKind};
+use crate::sim::places::PlaceId;
+use crate::sim::store::AgentId;
+use crate::story::Story;
+
+const WALK: f32 = 1.35;
+const RUN: f32 = 3.0;
+const RADIUS: f32 = 0.28;
+
+fn smooth(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+pub fn angle_diff(a: f32, b: f32) -> f32 {
+    let d = (b - a).rem_euclid(std::f32::consts::TAU);
+    if d > std::f32::consts::PI { d - std::f32::consts::TAU } else { d }
+}
+
+pub fn yaw_to(from: Vec3, to: Vec3) -> f32 {
+    (to.x - from.x).atan2(to.z - from.z)
+}
+
+/// What a body is trying to do; the body walks there and animates itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Goal {
+    Idle,
+    /// Walk to `pos`, then stand facing `face` (radians) if given.
+    Go { pos: Vec3, face: Option<f32> },
+    /// Walk to the seat, then sit.
+    Sit(Seat),
+    /// Stand where you are, facing a point.
+    Look(Vec3),
+    /// Fight another body (stay close, swing).
+    Brawl(usize),
+    /// Play a clip on the spot.
+    Act(Clip),
+}
+
+pub struct Body {
+    pub ch: Character,
+    pub agent: Option<AgentId>,
+    pub goal: Goal,
+    pub run: bool,
+    pub visible: bool,
+    /// Managed by the crowd (sim-driven) rather than the script.
+    crowd: bool,
+    seat: Option<usize>,
+    waypoint: usize,
+    seated: bool,
+    /// Story name shown on subtitles.
+    pub name: Option<&'static str>,
+    /// Idle clip (variety).
+    pub idle: Clip,
+}
+
+impl Body {
+    pub fn arrived(&self) -> bool {
+        match self.goal {
+            Goal::Go { pos, .. } => Vec2::new(pos.x - self.ch.pos.x, pos.z - self.ch.pos.z).length() < 0.2,
+            Goal::Sit(_) => self.seated,
+            _ => true,
+        }
+    }
+}
+
+/// Walls for walking and the camera.
+pub struct Walls {
+    pub boxes: Vec<Aabb>,
+}
+
+impl Walls {
+    pub fn collide(&self, pos: Vec2, radius: f32) -> Vec2 {
+        let mut p = pos;
+        for c in &self.boxes {
+            let q = Vec2::new(p.x.clamp(c.min.x, c.max.x), p.y.clamp(c.min.y, c.max.y));
+            let d = p - q;
+            let dist = d.length();
+            if dist < radius {
+                if dist > 1e-5 {
+                    p = q + d / dist * radius;
+                } else {
+                    let opts = [(p.x - c.min.x, Vec2::new(c.min.x - radius, p.y)), (c.max.x - p.x, Vec2::new(c.max.x + radius, p.y)), (p.y - c.min.y, Vec2::new(p.x, c.min.y - radius)), (c.max.y - p.y, Vec2::new(p.x, c.max.y + radius))];
+                    p = opts.iter().min_by(|a, b| a.0.total_cmp(&b.0)).expect("sides").1;
+                }
+            }
+        }
+        p
+    }
+
+    /// Fraction of the segment that is free of (full-height) walls.
+    pub fn ray(&self, from: Vec2, to: Vec2) -> f32 {
+        let d = to - from;
+        let mut best = 1.0f32;
+        for c in self.boxes.iter().filter(|c| !c.low) {
+            let (mut t0, mut t1) = (0.0f32, 1.0f32);
+            let mut hit = true;
+            for (o, dd, lo, hi) in [(from.x, d.x, c.min.x, c.max.x), (from.y, d.y, c.min.y, c.max.y)] {
+                if dd.abs() < 1e-8 {
+                    if o < lo || o > hi {
+                        hit = false;
+                    }
+                    continue;
+                }
+                let (a, b) = ((lo - o) / dd, (hi - o) / dd);
+                let (a, b) = if a < b { (a, b) } else { (b, a) };
+                t0 = t0.max(a);
+                t1 = t1.min(b);
+            }
+            if hit && t0 <= t1 && t0 > 0.0 {
+                best = best.min(t0);
+            }
+        }
+        best
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Spot {
+    pub id: u32,
+    pub pos: Vec3,
+    pub radius: f32,
+    pub label: &'static str,
+    pub on: bool,
+}
+
+struct Line {
+    start: f32,
+    dur: f32,
+    speaker: &'static str,
+    text: Cow<'static, str>,
+    thought: bool,
+}
+
+struct Ask {
+    prompt: &'static str,
+    options: Vec<&'static str>,
+    selected: usize,
+    opened: f32,
+}
+
+pub struct Obj {
+    pub title: &'static str,
+    pub hint: &'static str,
+    pub items: Vec<(&'static str, bool)>,
+}
+
+/// Sim agents the scene shows as bodies.
+pub struct CrowdCfg {
+    pub places: Vec<PlaceId>,
+    pub max_inmates: usize,
+    pub max_guards: usize,
+    pub seats: Vec<Seat>,
+    /// Seats the crowd must leave free (story characters).
+    pub reserved: Vec<usize>,
+    pub exit: Vec3,
+    pub patrol: Vec<Vec3>,
+    pub ground: f32,
+    /// Walkable box (XZ) to keep spots inside.
+    pub bounds: (Vec2, Vec2),
+}
+
+pub struct Play {
+    pub index: usize,
+    pub t: f32,
+    pub bodies: Vec<Body>,
+    pub walls: Walls,
+    pub spots: Vec<Spot>,
+    used: Option<u32>,
+    lines: Vec<Line>,
+    ask: Option<Ask>,
+    answer: Option<usize>,
+    pub objective: Option<Obj>,
+    pub done: bool,
+    done_t: f32,
+    pub control: bool,
+    /// Scripted walk for the player (cutscenes, autopilot).
+    pub player_goal: Option<Goal>,
+    pub cam_yaw: f32,
+    pub cam_pitch: f32,
+    cam_eye: Vec3,
+    cam_target: Vec3,
+    /// Turn the camera toward a point (viewpoints, conversations).
+    pub look_at: Option<Vec3>,
+    pub show_suspicion: bool,
+    suspicion: f32,
+    pub note: Option<&'static str>,
+    pub fade: f32,
+    pub fade_target: f32,
+    pub night: bool,
+    pub ground: f32,
+    pub crowd: Option<CrowdCfg>,
+    crowd_timer: f32,
+    pub auto: bool,
+    auto_wait: f32,
+    /// Spot the autopilot heads for next (default: first enabled spot).
+    pub auto_spot: Option<u32>,
+    pub hud: bool,
+    /// The player's HUD toggle (F1).
+    pub show_hud: bool,
+    ambience: Option<Voice>,
+    pub prompt_alpha: f32,
+    title: &'static str,
+    time: &'static str,
+}
+
+impl Play {
+    pub fn new(index: usize, time: &'static str, title: &'static str, w: &World) -> Self {
+        // Cell doors stand open outside scene 1.
+        let mut boxes: Vec<Aabb> = w.level.colliders.iter().enumerate().filter(|(i, _)| *i != w.level.door_collider).map(|(_, c)| *c).collect();
+        boxes.extend(w.areas.colliders.iter().copied());
+        Self {
+            index,
+            t: 0.0,
+            bodies: Vec::new(),
+            walls: Walls { boxes },
+            spots: Vec::new(),
+            used: None,
+            lines: Vec::new(),
+            ask: None,
+            answer: None,
+            objective: None,
+            done: false,
+            done_t: 0.0,
+            control: true,
+            player_goal: None,
+            cam_yaw: 0.0,
+            cam_pitch: 0.2,
+            cam_eye: Vec3::ZERO,
+            cam_target: Vec3::ZERO,
+            look_at: None,
+            show_suspicion: false,
+            suspicion: 0.0,
+            note: None,
+            fade: 1.0,
+            fade_target: 0.0,
+            night: false,
+            ground: 0.0,
+            crowd: None,
+            crowd_timer: 0.0,
+            auto: std::env::var("PRISON_AUTO").is_ok(),
+            auto_wait: 0.0,
+            auto_spot: None,
+            hud: true,
+            show_hud: true,
+            ambience: None,
+            prompt_alpha: 0.0,
+            title,
+            time,
+        }
+    }
+
+    // --- Bodies -------------------------------------------------------------
+
+    pub fn spawn(&mut self, r: &mut Renderer, w: &World, rig: usize, pos: Vec3, yaw: f32, agent: Option<AgentId>) -> usize {
+        let idle = idle_clip(w, rig, 0);
+        let ch = Character::new(r, &w.rigs, &w.lib, rig, pos, yaw, idle).expect("character");
+        self.bodies.push(Body { ch, agent, goal: Goal::Idle, run: false, visible: true, crowd: false, seat: None, waypoint: 0, seated: false, name: None, idle });
+        self.bodies.len() - 1
+    }
+
+    /// Body 0 is the player.
+    pub fn spawn_player(&mut self, r: &mut Renderer, w: &World, sim: &mut Sim, pos: Vec3, yaw: f32) {
+        let player = sim.player();
+        let i = self.spawn(r, w, RIG_PLAYER, pos, yaw, Some(player));
+        debug_assert_eq!(i, 0);
+        self.cam_yaw = yaw;
+        sim.sync(player, pos, yaw);
+    }
+
+    /// A story character bound to a sim agent (pinned, embodied).
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_actor(&mut self, r: &mut Renderer, w: &World, sim: &mut Sim, rig: usize, agent: AgentId, name: &'static str, pos: Vec3, yaw: f32) -> usize {
+        sim.pin(agent, true);
+        sim.embody(agent);
+        sim.place_agent(agent, pos);
+        sim.sync(agent, pos, yaw);
+        let i = self.spawn(r, w, rig, pos, yaw, Some(agent));
+        self.bodies[i].name = Some(name);
+        i
+    }
+
+    pub fn player(&self) -> &Character {
+        &self.bodies[0].ch
+    }
+
+    pub fn is_seated(&self, i: usize) -> bool {
+        self.bodies[i].seated
+    }
+
+    pub fn sit_now(&mut self, w: &World, i: usize, seat: Seat) {
+        let b = &mut self.bodies[i];
+        b.goal = Goal::Sit(seat);
+        b.ch.pos = seat_origin(w, b.ch.rig, seat);
+        b.ch.yaw = seat.yaw;
+        b.seated = true;
+        b.ch.restart(Clip::Lib(Motion::IdleSitting), 0.0);
+    }
+
+    // --- Dialogue -------------------------------------------------------------
+
+    fn last_line_end(&self) -> f32 {
+        self.lines.iter().map(|l| l.start + l.dur).fold(self.t, f32::max)
+    }
+
+    /// Queues a spoken line after the ones already queued.
+    pub fn say(&mut self, speaker: &'static str, text: impl Into<Cow<'static, str>>, dur: f32) {
+        let start = self.last_line_end() + 0.15;
+        let text = text.into();
+        atlas::info!("line: {speaker}: {text}");
+        self.lines.push(Line { start, dur, speaker, text, thought: false });
+    }
+
+    pub fn think(&mut self, text: &'static str, dur: f32) {
+        let start = self.last_line_end() + 0.15;
+        atlas::info!("line: ({text})");
+        self.lines.push(Line { start, dur, speaker: "", text: text.into(), thought: true });
+    }
+
+    /// A line right now, regardless of the queue (barks, interruptions).
+    pub fn shout(&mut self, speaker: &'static str, text: impl Into<Cow<'static, str>>, dur: f32) {
+        let text = text.into();
+        atlas::info!("line! {speaker}: {text}");
+        self.lines.push(Line { start: self.t, dur, speaker, text, thought: false });
+    }
+
+    /// Lines still to be shown.
+    pub fn busy(&self) -> bool {
+        self.last_line_end() > self.t
+    }
+
+    pub fn ask(&mut self, prompt: &'static str, options: &[&'static str]) {
+        atlas::info!("choice: {prompt} {options:?}");
+        self.ask = Some(Ask { prompt, options: options.to_vec(), selected: 0, opened: self.t });
+        self.answer = None;
+    }
+
+    pub fn take_answer(&mut self) -> Option<usize> {
+        self.answer.take()
+    }
+
+    pub fn take_used(&mut self) -> Option<u32> {
+        self.used.take()
+    }
+
+    pub fn spot(&mut self, id: u32) -> Option<&mut Spot> {
+        self.spots.iter_mut().find(|s| s.id == id)
+    }
+
+    pub fn enable(&mut self, id: u32, on: bool) {
+        if let Some(s) = self.spot(id) {
+            s.on = on;
+        }
+    }
+
+    pub fn finish(&mut self) {
+        if !self.done {
+            atlas::info!("scene {} done at {:.1}s", self.index + 1, self.t);
+            self.done = true;
+            self.done_t = 0.0;
+        }
+    }
+
+    /// Adds to how much one guard distrusts the player.
+    pub fn suspect(sim: &mut Sim, guard: AgentId, amount: f32) {
+        let p = sim.player();
+        sim.remember(guard, Fact::new(p, FactKind::Disobeyed, amount));
+    }
+
+    // --- Frame ------------------------------------------------------------------
+
+    pub fn start_ambience(&mut self, e: &mut Engine, w: &World, volume: f32) {
+        if self.ambience.is_none() {
+            let p = PlayParams { volume, looping: true, bus: BUS_AMBIENCE, fade_in: 2.0, ..Default::default() };
+            self.ambience = Some(e.audio().play(&w.sfx.room_tone, p));
+        }
+    }
+
+    pub fn update(&mut self, e: &mut Engine, w: &World, sim: &mut Sim, story: &mut Story, dt: f32) {
+        self.t += dt;
+        if self.done {
+            self.done_t += dt;
+        }
+        self.fade += (self.fade_target - self.fade).clamp(-dt / 1.2, dt / 1.2);
+        let input = e.input();
+        let (mdx, mdy) = input.mouse_delta();
+        let interact = input.was_pressed(Key::E);
+        let fwd = input.axis(Key::S, Key::W);
+        let side = input.axis(Key::A, Key::D);
+        let run = input.is_down(Key::LeftShift);
+        let keys = [input.was_pressed(Key::Num1), input.was_pressed(Key::Num2), input.was_pressed(Key::Num3)];
+        let (up, down, enter) = (input.was_pressed(Key::Up), input.was_pressed(Key::Down), input.was_pressed(Key::Enter));
+
+        // Speech decided by the sim (bodies near the player).
+        self.hear(sim);
+
+        // Notes are read, then dismissed.
+        if self.note.is_some() {
+            if interact || enter || (self.auto && self.auto_wait > 2.5) {
+                self.note = None;
+                self.auto_wait = 0.0;
+            } else {
+                self.auto_wait += dt;
+            }
+        } else if let Some(a) = &mut self.ask {
+            // Choice: 1/2/3, or ↑↓ and Enter/E.
+            let n = a.options.len();
+            if up {
+                a.selected = (a.selected + n - 1) % n;
+            }
+            if down {
+                a.selected = (a.selected + 1) % n;
+            }
+            let mut picked = keys.iter().take(n).position(|&k| k);
+            if (enter || interact) && self.t - a.opened > 0.3 {
+                picked = Some(a.selected);
+            }
+            if self.auto && self.t - a.opened > 1.6 {
+                let want = std::env::var("PRISON_CHOICE").ok().and_then(|v| v.parse::<usize>().ok()).unwrap_or(0).min(n - 1);
+                if a.selected != want {
+                    a.selected = want;
+                    a.opened = self.t - 1.0;
+                } else {
+                    picked = Some(want);
+                }
+            }
+            if let Some(i) = picked {
+                atlas::info!("answer: {}", a.options[i]);
+                self.answer = Some(i);
+                self.ask = None;
+            }
+        } else {
+            self.cam_yaw -= mdx * 0.0024;
+            self.cam_pitch = (self.cam_pitch + mdy * 0.0022).clamp(-0.6, 0.9);
+            self.control_player(w, dt, fwd, side, run, interact);
+        }
+
+        self.update_crowd(e.renderer(), w, sim, dt);
+        self.drive_bodies(w, dt);
+        self.separate();
+        for b in self.bodies.iter_mut().filter(|b| b.visible) {
+            b.ch.update(&w.rigs, &w.lib, dt);
+            b.ch.update_cloth(e.renderer(), &w.rigs, dt);
+        }
+        for b in &self.bodies {
+            if let Some(id) = b.agent {
+                sim.sync(id, b.ch.pos, b.ch.yaw);
+            }
+        }
+        let s = sim.suspicion_of(sim.player());
+        self.suspicion += (s - self.suspicion) * (dt * 3.0).min(1.0);
+        story.suspicion = s;
+        self.camera(e, w, dt);
+    }
+
+    fn hear(&mut self, sim: &mut Sim) {
+        let p = self.bodies.first().map_or(Vec3::ZERO, |b| b.ch.pos);
+        for bark in sim.take_barks() {
+            if bark.pos.distance(p) > 14.0 {
+                continue;
+            }
+            let named = self.bodies.iter().find(|b| b.agent == Some(bark.speaker)).and_then(|b| b.name);
+            let label = named.unwrap_or(bark.label);
+            self.shout(label, bark.text, 2.6);
+        }
+    }
+
+    fn control_player(&mut self, w: &World, dt: f32, fwd: f32, side: f32, run: bool, interact: bool) {
+        if self.bodies.is_empty() {
+            return;
+        }
+        // Interaction prompt.
+        let near = self.nearest_spot();
+        if interact && let Some(i) = near {
+            self.used = Some(self.spots[i].id);
+        }
+        // Autopilot: walk to the next spot and use it.
+        if self.auto && self.player_goal.is_none() && self.control && self.lines.iter().all(|l| l.start + l.dur < self.t + 0.5) {
+            let target = self.auto_spot.and_then(|id| self.spots.iter().position(|s| s.id == id && s.on)).or_else(|| self.spots.iter().position(|s| s.on));
+            if let Some(i) = target {
+                let s = self.spots[i];
+                let p = self.bodies[0].ch.pos;
+                let d = Vec2::new(s.pos.x - p.x, s.pos.z - p.z);
+                if d.length() < s.radius * 0.6 {
+                    self.auto_wait += dt;
+                    if self.auto_wait > 0.6 {
+                        self.used = Some(s.id);
+                        self.auto_wait = 0.0;
+                    }
+                } else {
+                    let step = d.normalize_or_zero() * WALK * dt;
+                    self.move_player(w, step, dt, false);
+                    self.cam_yaw += angle_diff(self.cam_yaw, self.bodies[0].ch.yaw) * (dt * 1.5).min(1.0);
+                }
+                return;
+            }
+        }
+        if self.player_goal.is_some() || !self.control {
+            return;
+        }
+        let cf = Vec3::new(self.cam_yaw.sin(), 0.0, self.cam_yaw.cos());
+        let cr = Vec3::new(-self.cam_yaw.cos(), 0.0, self.cam_yaw.sin());
+        let dir = cf * fwd + cr * side;
+        let speed = if run { RUN } else { WALK };
+        let step = Vec2::new(dir.x, dir.z).normalize_or_zero() * speed * dt;
+        if step.length() > 0.0 {
+            self.move_player(w, step, dt, run);
+        } else {
+            let b = &mut self.bodies[0];
+            if !b.seated {
+                b.ch.play(b.idle, 0.3);
+            }
+        }
+    }
+
+    fn move_player(&mut self, w: &World, step: Vec2, dt: f32, run: bool) {
+        let b = &mut self.bodies[0];
+        if b.seated {
+            return;
+        }
+        let p = b.ch.pos;
+        let np = self.walls.collide(Vec2::new(p.x + step.x, p.z + step.y), RADIUS);
+        b.ch.pos = Vec3::new(np.x, self.ground, np.y);
+        let want = step.x.atan2(step.y);
+        b.ch.yaw += angle_diff(b.ch.yaw, want) * (dt * 10.0).min(1.0);
+        b.ch.play(if run { Clip::Lib(Motion::Jog) } else { walk_clip(w, b.ch.rig) }, 0.2);
+    }
+
+    fn nearest_spot(&self) -> Option<usize> {
+        let p = self.bodies.first()?.ch.pos;
+        self.spots
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.on && Vec2::new(s.pos.x - p.x, s.pos.z - p.z).length() < s.radius)
+            .min_by(|a, b| {
+                let da = Vec2::new(a.1.pos.x - p.x, a.1.pos.z - p.z).length();
+                let db = Vec2::new(b.1.pos.x - p.x, b.1.pos.z - p.z).length();
+                da.total_cmp(&db)
+            })
+            .map(|(i, _)| i)
+    }
+
+    /// Moves and animates every body toward its goal.
+    fn drive_bodies(&mut self, w: &World, dt: f32) {
+        if let Some(g) = self.player_goal
+            && let Some(b) = self.bodies.first_mut()
+        {
+            b.goal = g;
+        }
+        let positions: Vec<Vec3> = self.bodies.iter().map(|b| b.ch.pos).collect();
+        let ground = self.ground;
+        let walls = &self.walls;
+        for (i, b) in self.bodies.iter_mut().enumerate() {
+            if !b.visible || (i == 0 && self.player_goal.is_none()) {
+                continue;
+            }
+            // Leaving a seat.
+            if b.seated && !matches!(b.goal, Goal::Sit(_)) {
+                b.seated = false;
+                if let Some(s) = b.seat.take().or(None) {
+                    let _ = s;
+                }
+                let back = b.ch.forward() * -0.6;
+                b.ch.pos = Vec3::new(b.ch.pos.x + back.x, ground, b.ch.pos.z + back.z);
+                b.ch.restart(b.idle, 0.2);
+            }
+            let target = match b.goal {
+                Goal::Go { pos, .. } => Some(pos),
+                Goal::Sit(s) if !b.seated => Some(s.stand),
+                Goal::Brawl(j) => {
+                    let o = positions.get(j).copied().unwrap_or(b.ch.pos);
+                    let away = Vec3::new(b.ch.pos.x - o.x, 0.0, b.ch.pos.z - o.z).normalize_or_zero();
+                    Some(o + if away == Vec3::ZERO { Vec3::X * 0.8 } else { away * 0.8 })
+                }
+                _ => None,
+            };
+            if let Some(t) = target {
+                let d = Vec2::new(t.x - b.ch.pos.x, t.z - b.ch.pos.z);
+                let len = d.length();
+                if len > 0.15 {
+                    let speed = if b.run { RUN } else { WALK };
+                    let step = d / len * (speed * dt).min(len);
+                    let mut np = Vec2::new(b.ch.pos.x + step.x, b.ch.pos.z + step.y);
+                    // Crowd bodies keep out of walls and furniture; story
+                    // characters go where the script puts them.
+                    if b.crowd {
+                        np = walls.collide(np, RADIUS);
+                    }
+                    b.ch.pos = Vec3::new(np.x, ground, np.y);
+                    let want = d.x.atan2(d.y);
+                    b.ch.yaw += angle_diff(b.ch.yaw, want) * (dt * 8.0).min(1.0);
+                    b.ch.play(if b.run { Clip::Lib(Motion::Jog) } else { walk_clip(w, b.ch.rig) }, 0.25);
+                    continue;
+                }
+            }
+            match b.goal {
+                Goal::Sit(s) => {
+                    if !b.seated {
+                        b.seated = true;
+                        b.ch.pos = seat_origin(w, b.ch.rig, s);
+                        b.ch.yaw = s.yaw;
+                        b.ch.play(Clip::Lib(Motion::IdleSitting), 0.3);
+                    }
+                }
+                Goal::Go { face, .. } => {
+                    if let Some(f) = face {
+                        b.ch.yaw += angle_diff(b.ch.yaw, f) * (dt * 5.0).min(1.0);
+                    }
+                    b.ch.play(b.idle, 0.35);
+                }
+                Goal::Look(at) => {
+                    b.ch.yaw += angle_diff(b.ch.yaw, yaw_to(b.ch.pos, at)) * (dt * 5.0).min(1.0);
+                    b.ch.play(b.idle, 0.35);
+                }
+                Goal::Brawl(j) => {
+                    let o = positions.get(j).copied().unwrap_or(b.ch.pos);
+                    b.ch.yaw += angle_diff(b.ch.yaw, yaw_to(b.ch.pos, o)) * (dt * 10.0).min(1.0);
+                    if b.ch.clip() != Clip::Lib(Motion::Interact) || b.ch.finished(&w.lib) || b.ch.clip_time() > 0.9 {
+                        b.ch.restart(Clip::Lib(Motion::Interact), 0.1);
+                    }
+                }
+                Goal::Act(c) => b.ch.play(c, 0.3),
+                Goal::Idle => b.ch.play(b.idle, 0.35),
+            }
+        }
+    }
+
+    /// Standing crowd bodies don't overlap each other (or the player).
+    fn separate(&mut self) {
+        const GAP: f32 = 0.6;
+        let n = self.bodies.len();
+        for i in 0..n {
+            for j in (i + 1)..n {
+                let (a, b) = (&self.bodies[i], &self.bodies[j]);
+                if !a.visible || !b.visible || a.seated || b.seated || !(a.crowd || b.crowd) {
+                    continue;
+                }
+                let d = Vec2::new(b.ch.pos.x - a.ch.pos.x, b.ch.pos.z - a.ch.pos.z);
+                let len = d.length();
+                if len >= GAP {
+                    continue;
+                }
+                let dir = if len > 1e-4 { d / len } else { Vec2::new(((i * 7 + j) as f32).sin(), ((i * 7 + j) as f32).cos()) };
+                let push = dir * (GAP - len);
+                // Only crowd bodies yield; the player and actors hold their place.
+                let (ka, kb) = match (a.crowd, b.crowd) {
+                    (true, true) => (0.5, 0.5),
+                    (true, false) => (1.0, 0.0),
+                    _ => (0.0, 1.0),
+                };
+                let pa = self.bodies[i].ch.pos;
+                let pa = self.walls.collide(Vec2::new(pa.x - push.x * ka, pa.z - push.y * ka), RADIUS);
+                self.bodies[i].ch.pos.x = pa.x;
+                self.bodies[i].ch.pos.z = pa.y;
+                let pb = self.bodies[j].ch.pos;
+                let pb = self.walls.collide(Vec2::new(pb.x + push.x * kb, pb.z + push.y * kb), RADIUS);
+                self.bodies[j].ch.pos.x = pb.x;
+                self.bodies[j].ch.pos.z = pb.y;
+            }
+        }
+    }
+
+    // --- Crowd ------------------------------------------------------------------
+
+    fn update_crowd(&mut self, r: &mut Renderer, w: &World, sim: &mut Sim, dt: f32) {
+        let Some(cfg) = self.crowd.take() else { return };
+        self.crowd_with(r, w, sim, dt, &cfg);
+        self.crowd = Some(cfg);
+    }
+
+    fn crowd_with(&mut self, r: &mut Renderer, w: &World, sim: &mut Sim, dt: f32, cfg: &CrowdCfg) {
+        self.crowd_timer -= dt;
+        let player = self.bodies.first().map_or(Vec3::ZERO, |b| b.ch.pos);
+        if self.crowd_timer <= 0.0 {
+            self.crowd_timer = 0.3;
+            // Who should have a body: nearest awake agents in these places.
+            let mut inmates = Vec::new();
+            let mut guards = Vec::new();
+            for (id, a) in sim.agents.iter() {
+                if a.pinned || a.role == Role::Player || !cfg.places.contains(&a.loc.place()) {
+                    continue;
+                }
+                if matches!(a.activity.act, Act::Sleep | Act::OffDuty) {
+                    continue;
+                }
+                let d = a.pos.distance(player);
+                if a.is_guard() { guards.push((d, id)) } else { inmates.push((d, id)) }
+            }
+            inmates.sort_by(|a, b| a.0.total_cmp(&b.0));
+            guards.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut want: Vec<AgentId> = inmates.iter().take(cfg.max_inmates).map(|x| x.1).collect();
+            want.extend(guards.iter().take(cfg.max_guards).map(|x| x.1));
+            // Release bodies no longer wanted (or whose agent left).
+            for b in self.bodies.iter_mut().filter(|b| b.crowd && b.agent.is_some()) {
+                let id = b.agent.expect("agent");
+                if !want.contains(&id) {
+                    sim.release(id);
+                    b.agent = None;
+                    b.visible = false;
+                    b.seat = None;
+                    b.seated = false;
+                }
+            }
+            for id in want {
+                if self.bodies.iter().any(|b| b.agent == Some(id)) {
+                    continue;
+                }
+                let a = sim.agent(id).expect("agent");
+                let rig = if a.is_guard() { RIG_GUARD } else { RIG_INMATE };
+                let mut pos = a.pos;
+                pos.y = cfg.ground;
+                let p = self.walls.collide(Vec2::new(pos.x, pos.z), RADIUS);
+                pos = Vec3::new(p.x, cfg.ground, p.y);
+                let seed = a.seed;
+                let i = match self.bodies.iter().position(|b| b.crowd && b.agent.is_none() && b.ch.rig == rig) {
+                    Some(i) => i,
+                    None => {
+                        let i = self.spawn(r, w, rig, pos, 0.0, None);
+                        self.bodies[i].crowd = true;
+                        i
+                    }
+                };
+                let b = &mut self.bodies[i];
+                b.agent = Some(id);
+                b.visible = true;
+                b.ch.pos = pos;
+                b.ch.yaw = (seed % 628) as f32 / 100.0;
+                b.idle = idle_clip(w, rig, seed);
+                b.ch.restart(b.idle, 0.0);
+                b.waypoint = seed as usize % cfg.patrol.len().max(1);
+                b.goal = Goal::Idle;
+                b.seated = false;
+                sim.embody(id);
+            }
+        }
+        // Goals from what each agent is doing.
+        let mut taken: Vec<bool> = vec![false; cfg.seats.len()];
+        for &s in &cfg.reserved {
+            if let Some(t) = taken.get_mut(s) {
+                *t = true;
+            }
+        }
+        for b in &self.bodies {
+            if let Some(s) = b.seat {
+                taken[s] = true;
+            }
+        }
+        let index_of: Vec<(AgentId, usize)> = self.bodies.iter().enumerate().filter_map(|(i, b)| b.agent.map(|a| (a, i))).collect();
+        let mut release = Vec::new();
+        for i in 0..self.bodies.len() {
+            let b = &self.bodies[i];
+            if !b.crowd || !b.visible {
+                continue;
+            }
+            let (b_seat, b_waypoint, b_pos) = (b.seat, b.waypoint, b.ch.pos);
+            let Some(id) = b.agent else { continue };
+            let Some(a) = sim.agent(id) else { continue };
+            let act = a.activity;
+            let here = cfg.places.contains(&act.place);
+            let spot_of = |place: PlaceId| {
+                let s = sim.places.get(place).spot(a.seed);
+                Vec3::new(s.x.clamp(cfg.bounds.0.x, cfg.bounds.1.x), cfg.ground, s.z.clamp(cfg.bounds.0.y, cfg.bounds.1.y))
+            };
+            let mut run = false;
+            let goal = match act.act {
+                Act::Eat if here => {
+                    let seat = b_seat.or_else(|| {
+                        let s = taken.iter().position(|t| !t)?;
+                        taken[s] = true;
+                        Some(s)
+                    });
+                    self.bodies[i].seat = seat;
+                    match seat {
+                        Some(s) => Goal::Sit(cfg.seats[s]),
+                        None => Goal::Go { pos: spot_of(act.place), face: None },
+                    }
+                }
+                Act::Watch => match act.at {
+                    Some(at) => {
+                        // Onlookers spread around what they watch: each
+                        // keeps to its own side, at its own distance.
+                        let side = (a.pos.z - at.z).atan2(a.pos.x - at.x) + ((a.seed % 7) as f32 - 3.0) * 0.22;
+                        let ring = 2.0 + (a.seed % 3) as f32 * 0.6;
+                        if a.is_guard() { Goal::Look(at) } else { Goal::Go { pos: Vec3::new(at.x + side.cos() * ring, cfg.ground, at.z + side.sin() * ring), face: Some(yaw_to(a.pos, at)) } }
+                    }
+                    None => Goal::Idle,
+                },
+                Act::Fight => match act.target.and_then(|t| index_of.iter().find(|x| x.0 == t)) {
+                    Some(&(_, j)) => Goal::Brawl(j),
+                    None => Goal::Act(Clip::Lib(Motion::Interact)),
+                },
+                Act::Respond => {
+                    run = true;
+                    let fighter = act.event.and_then(|e| sim.events.get(e)).and_then(|ev| ev.source).and_then(|f| index_of.iter().find(|x| x.0 == f)).map(|&(_, j)| self.bodies[j].ch.pos);
+                    let at = fighter.or(act.at).unwrap_or(a.pos);
+                    Goal::Go { pos: Vec3::new(at.x - 1.0, cfg.ground, at.z), face: Some(yaw_to(a.pos, at)) }
+                }
+                Act::Patrol if here && !cfg.patrol.is_empty() => {
+                    let wp = cfg.patrol[b_waypoint % cfg.patrol.len()];
+                    if Vec2::new(wp.x - b_pos.x, wp.z - b_pos.z).length() < 0.3 {
+                        self.bodies[i].waypoint += 1;
+                    }
+                    Goal::Go { pos: wp, face: None }
+                }
+                Act::Escorted | Act::Sleep | Act::OffDuty => Goal::Go { pos: cfg.exit, face: None },
+                _ if !here => Goal::Go { pos: cfg.exit, face: None },
+                Act::Socialize => Goal::Go { pos: spot_of(act.place), face: None },
+                _ => Goal::Go { pos: spot_of(act.place), face: None },
+            };
+            if matches!(goal, Goal::Go { pos, .. } if pos == cfg.exit) && Vec2::new(cfg.exit.x - b_pos.x, cfg.exit.z - b_pos.z).length() < 0.5 {
+                release.push(i);
+            }
+            if !matches!(goal, Goal::Sit(_)) {
+                self.bodies[i].seat = None;
+            }
+            let b = &mut self.bodies[i];
+            b.goal = goal;
+            b.run = run;
+            b.idle = if act.act == Act::Socialize { Clip::Lib(Motion::IdleTalking) } else { idle_clip(w, b.ch.rig, a.seed) };
+        }
+        for i in release {
+            let b = &mut self.bodies[i];
+            if let Some(id) = b.agent.take() {
+                sim.release(id);
+            }
+            b.visible = false;
+            b.seat = None;
+            b.seated = false;
+        }
+    }
+
+    // --- Camera -------------------------------------------------------------------
+
+    fn camera(&mut self, e: &mut Engine, w: &World, dt: f32) {
+        let Some(p) = self.bodies.first().map(|b| b.ch.pos) else { return };
+        if let Some(at) = self.look_at {
+            let pivot = p + Vec3::new(0.0, 1.5, 0.0);
+            let d = at - pivot;
+            let want_yaw = d.x.atan2(d.z);
+            let want_pitch = (-d.y).atan2(Vec2::new(d.x, d.z).length()).clamp(-0.6, 0.9);
+            self.cam_yaw += angle_diff(self.cam_yaw, want_yaw) * (dt * 2.0).min(1.0);
+            self.cam_pitch += (want_pitch - self.cam_pitch) * (dt * 2.0).min(1.0);
+        }
+        let (sy, cy) = self.cam_yaw.sin_cos();
+        let (sp, cp) = self.cam_pitch.sin_cos();
+        let f = Vec3::new(sy * cp, -sp, cy * cp);
+        let right = Vec3::new(-cy, 0.0, sy);
+        let seated = self.bodies[0].seated;
+        let pivot = p + Vec3::new(0.0, if seated { 1.15 } else { 1.55 }, 0.0) + right * 0.35;
+        let want_eye = pivot - f * 3.0;
+        let k = self.walls.ray(Vec2::new(pivot.x, pivot.z), Vec2::new(want_eye.x, want_eye.z));
+        let mut eye = pivot + (want_eye - pivot) * (k - 0.06).max(0.1);
+        eye.y = eye.y.max(self.ground + 0.3);
+        let target = pivot + f * 2.0;
+        if self.cam_eye == Vec3::ZERO {
+            self.cam_eye = eye;
+            self.cam_target = target;
+        }
+        let a = (dt * 12.0).min(1.0);
+        self.cam_eye = self.cam_eye.lerp(eye, a);
+        self.cam_target = self.cam_target.lerp(target, a);
+        let fwd = (self.cam_target - self.cam_eye).normalize_or_zero();
+        e.audio().set_listener(Listener { position: DVec3::from_vec3(self.cam_eye), forward: fwd, up: Vec3::Y });
+        let r = e.renderer();
+        r.set_camera(Camera { position: DVec3::from_vec3(self.cam_eye), forward: fwd, fov_y: 62f32.to_radians(), near: 0.05 });
+        let mut env = if self.night { night(w.level.sun_dir) } else { morning(w.level.sun_dir) };
+        let focus = self.cam_eye + fwd * 6.0;
+        env.shadow_center = Some(DVec3::from_vec3(focus));
+        env.shadow_extent = 16.0;
+        r.set_environment(env);
+    }
+
+    pub fn draw(&mut self, e: &mut Engine, w: &World) {
+        let r = e.renderer();
+        r.draw_batch(&w.level.batch);
+        r.draw_batch(&w.level.yard);
+        r.draw_batch(&w.areas.batch);
+        for &(mesh, mat) in &w.level.door {
+            r.draw_mesh(mesh, mat, DVec3::ZERO, atlas::math::Mat4::from_translation(Vec3::new(crate::level::DOOR_X0, 0.0, crate::level::DOOR_Z)), atlas::render::DrawParams::default());
+        }
+        let dim = if self.night { 0.25 } else { 1.0 };
+        for l in w.level.lights.iter().chain(&w.areas.lights) {
+            let mut l = *l;
+            l.color *= dim;
+            r.add_light(l);
+        }
+        let eye = self.cam_eye;
+        for (i, b) in self.bodies.iter_mut().enumerate() {
+            if !b.visible || b.ch.pos.distance(eye) > 40.0 {
+                continue;
+            }
+            if i == 0 && (eye - (b.ch.pos + Vec3::new(0.0, 1.0, 0.0))).length() < 0.5 {
+                continue;
+            }
+            b.ch.draw(r, &w.rigs);
+        }
+    }
+
+    pub fn draw_ui(&mut self, ui: &mut Ui<'_>) {
+        let t = self.t;
+        if self.hud && self.show_hud {
+            if let Some(o) = &self.objective {
+                ui.objective(&Objective { title: o.title, hint: o.hint, items: &o.items, alpha: smooth((t - 2.5) / 0.6) });
+            }
+            let near = if self.ask.is_none() && self.note.is_none() && self.control { self.nearest_spot() } else { None };
+            self.prompt_alpha += (if near.is_some() { 1.0 } else { 0.0 } - self.prompt_alpha) * 0.25;
+            if let Some(i) = near {
+                ui.prompt("E", self.spots[i].label, self.prompt_alpha);
+            }
+            if self.show_suspicion {
+                ui.meter(tr("hud.suspicion"), self.suspicion, 1.0);
+            }
+            let hint_alpha = smooth((t - 2.5) / 0.6) * if self.ask.is_some() { 0.0 } else { 1.0 };
+            ui.key_hints(&[(tr("hud.move"), "W A S D"), (tr("hud.look"), tr("hud.mouse")), (tr("hud.interact"), "E"), (tr("hud.run"), "Shift")], hint_alpha * 0.8);
+        }
+        // Subtitles and thoughts.
+        let mut sub = None;
+        let mut thought = None;
+        for l in &self.lines {
+            if t >= l.start && t < l.start + l.dur {
+                let a = smooth((t - l.start) / 0.25).min(smooth((l.start + l.dur - t) / 0.35));
+                if l.thought {
+                    thought = Some((&*l.text, a));
+                } else {
+                    sub = Some((l.speaker, &*l.text, a));
+                }
+            }
+        }
+        if let Some((text, a)) = thought {
+            ui.thought(text, a);
+        }
+        if let Some((speaker, text, a)) = sub {
+            ui.subtitle(speaker, text, a);
+        }
+        if let Some(a) = &self.ask {
+            ui.choices(a.prompt, &a.options, a.selected, smooth((t - a.opened) / 0.3));
+        }
+        if let Some(n) = self.note {
+            ui.note(n, 1.0);
+        }
+        ui.fade(self.fade);
+        // Opening card: time and title.
+        let card = (1.0 - smooth((t - 2.2) / 0.8)).min(smooth(t / 0.4));
+        if card > 0.0 {
+            let f = ui.fonts;
+            let al = (card * 255.0) as u8;
+            ui.centered(f.bold, 430.0, 34.0, crate::hud::ACCENT.with_alpha(al), self.time);
+            ui.centered(f.bold, 480.0, 72.0, Color::WHITE.with_alpha(al), self.title);
+        }
+        if self.done && self.done_t > 0.8 {
+            let a = smooth((self.done_t - 0.8) / 0.8);
+            let f = ui.fonts;
+            let c = Color::WHITE.with_alpha((a * 255.0) as u8);
+            ui.rect(0.0, 1080.0 * 0.70, ui.dw(), 130.0, Color::rgba(0, 0, 0, (a * 150.0) as u8));
+            ui.centered(f.bold, 1080.0 * 0.70 + 22.0, 46.0, c, &trf("scene.complete", &[("n", &(self.index + 1)), ("title", &self.title)]));
+            ui.centered(f.medium, 1080.0 * 0.70 + 84.0, 24.0, crate::hud::ACCENT.with_alpha((a * 255.0) as u8), tr("scene.press_n"));
+        }
+    }
+
+    pub fn dispose(self, r: &mut Renderer) {
+        for b in self.bodies {
+            b.ch.dispose(r);
+        }
+    }
+
+    pub fn auto_done_wait(&self) -> f32 {
+        self.done_t
+    }
+}
+
+pub fn walk_clip(w: &World, rig: usize) -> Clip {
+    if rig == RIG_GUARD {
+        w.rigs[RIG_GUARD].own_clip("Walking").map_or(Clip::Lib(Motion::WalkFormal), Clip::Own)
+    } else {
+        Clip::Lib(Motion::Walk)
+    }
+}
+
+pub fn idle_clip(w: &World, rig: usize, seed: u32) -> Clip {
+    if rig == RIG_GUARD {
+        return w.rigs[RIG_GUARD].own_clip("Idle").map_or(Clip::Lib(Motion::IdleRelaxed), Clip::Own);
+    }
+    match seed % 3 {
+        0 => Clip::Lib(Motion::IdleArmsFolded),
+        _ => Clip::Lib(Motion::IdleRelaxed),
+    }
+}
+
+/// Feet origin for a body sitting on `seat`.
+pub fn seat_origin(w: &World, rig: usize, seat: Seat) -> Vec3 {
+    let offset = if rig == RIG_PLAYER { w.seat_offset } else { w.inmate_offset };
+    World::seat_from_offset(seat.hips, seat.yaw, offset)
+}
+
+/// Lights-out: moonlight and the block's dimmed lamps.
+pub fn night(sun_dir: Vec3) -> Environment {
+    let mut e = morning(sun_dir);
+    e.sun_color = Vec3::new(0.35, 0.45, 0.8) * 0.6;
+    e.sky_zenith = Vec3::new(0.01, 0.015, 0.04);
+    e.sky_horizon = Vec3::new(0.03, 0.04, 0.08);
+    e.ambient_sky = Vec3::new(0.05, 0.06, 0.1);
+    e.ambient_ground = Vec3::new(0.03, 0.03, 0.04);
+    e.fog_color = Vec3::new(0.02, 0.025, 0.05);
+    e.exposure = 2.2;
+    e
+}

@@ -1,0 +1,466 @@
+//! EVERWORLD: PRISON — 10-minute vertical slice on the ATLAS engine.
+//!
+//! The demo is a sequence of seven scenes. Played in order, the player's
+//! choices carry from scene to scene (`story`); each scene can also be
+//! started on its own (`N`/`B`, `PRISON_SCENE`), which is how the demo is
+//! recorded as a video.
+//!
+//! - `assets`     VFS over `assets/`, model cooking, texture cache
+//! - `font`       TrueType rasterizer plugged into the engine's font slot
+//! - `geo`/`level` the cell block (procedural shells + props)
+//! - `areas`      blockouts of the mess hall, laundry and yard
+//! - `character`  skinned rigs, retargeted motion library, animator
+//! - `hud`        objective panel, prompts, subtitles, choices, meters
+//! - `options`    menus and the options screen (language packs)
+//! - `sim`        the prison population (every inmate and guard, LOD'd)
+//! - `story`      choices and consequences across scenes
+//! - `scenes`     scene table, scene 1, and scenes 2–7 on shared gameplay
+//!
+//! Text comes from `lang/en.lang` (built in); other languages are packs
+//! downloaded from the options screen.
+
+mod areas;
+mod assets;
+mod character;
+mod font;
+mod geo;
+mod hud;
+mod level;
+mod options;
+mod scenes;
+mod sfx;
+mod sim;
+mod sim_overlay;
+mod story;
+
+use std::error::Error;
+use std::path::Path;
+use std::process::ExitCode;
+
+use atlas::i18n::{tr, trf};
+use atlas::render::Color;
+use atlas::{AppDesc, Engine, Game, Key, info};
+
+use assets::Assets;
+use character::{Library, Rig, Skeleton};
+use hud::{ACCENT, DIM, Fonts, Ui};
+use options::{Menu, Options};
+use scenes::wakeup::{RIG_GUARD, RIG_INMATE, RIG_PLAYER, WakeUp, World};
+use scenes::{PlayScene, SCENES};
+use sim::Sim;
+use sim::clock::Clock;
+use sim::lod::Focus;
+use sim::places::Layout;
+use story::Story;
+
+enum Active {
+    Title(f32),
+    WakeUp(Box<WakeUp>),
+    Play(Box<PlayScene>),
+    End(f32),
+}
+
+/// Menus drawn over the title or a scene (which is frozen meanwhile).
+enum Overlay {
+    Main(Menu),
+    Pause(Menu),
+    /// Options, and whether Back returns to the pause menu.
+    Options(Box<Options>, bool),
+}
+
+struct Prison {
+    world: World,
+    fonts: Fonts,
+    index: usize,
+    active: Active,
+    overlay: Option<Overlay>,
+    hud: bool,
+    /// The prison's population; lives above the scenes.
+    sim: Sim,
+    sim_overlay: bool,
+    story: Story,
+}
+
+/// The whole prison at a scene's start time (day 1).
+fn sim_at(index: usize) -> Sim {
+    Sim::prison(&Layout::prison(), 9, Clock::at(1, SCENES[index.min(SCENES.len() - 1)].clock))
+}
+
+fn load_font(e: &mut Engine, file: &str) -> Result<atlas::render::FontId, Box<dyn Error>> {
+    let candidates = [format!("assets/fonts/{file}"), format!("{}/.fonts/NotoSansKR.ttf", std::env::var("HOME").unwrap_or_default())];
+    for c in &candidates {
+        if let Ok(f) = font::TrueType::load(Path::new(c)) {
+            info!("font {c}");
+            return Ok(e.renderer().ui().add_font(Box::new(f)));
+        }
+    }
+    Err(format!("font {file} not found (run tools/make_fonts.py)").into())
+}
+
+fn env_flag(name: &str) -> bool {
+    std::env::var(name).is_ok()
+}
+
+const MAIN_START: usize = 0;
+const MAIN_OPTIONS: usize = 1;
+const MAIN_QUIT: usize = 2;
+const PAUSE_RESUME: usize = 0;
+const PAUSE_OPTIONS: usize = 1;
+const PAUSE_TITLE: usize = 2;
+const PAUSE_QUIT: usize = 3;
+
+impl Game for Prison {
+    fn init(e: &mut Engine) -> Result<Self, Box<dyn Error>> {
+        let fonts = Fonts { regular: load_font(e, "NotoSansKR-Regular.ttf")?, medium: load_font(e, "NotoSansKR-Medium.ttf")?, bold: load_font(e, "NotoSansKR-Bold.ttf")? };
+        let mut assets = Assets::open(Path::new("assets"), Path::new("cooked"))?;
+        let r = e.renderer();
+        let lib = Library::load(r, &assets)?;
+        let mut rigs = Vec::new();
+        rigs.push(character::player_rig(r, &assets, &lib)?);
+        let inmate = character::load_inmate(r, &assets, [0.9, 0.42, 0.12], "inmate")?;
+        rigs.push(Rig::new(inmate, &lib, Skeleton::Biped, 1.72));
+        let guard = character::load_guard(r, &assets)?;
+        rigs.push(Rig::new(guard, &lib, Skeleton::Mixamo, 1.83));
+        const _: () = assert!(RIG_PLAYER == 0 && RIG_INMATE == 1 && RIG_GUARD == 2);
+        let level = level::build(r, &mut assets);
+        let areas = areas::build(r);
+        let sfx = sfx::Sfx::load(&assets);
+        let world = World::new(level, areas, rigs, lib, sfx, r);
+        let start = std::env::var("PRISON_SCENE").ok().and_then(|s| s.parse::<usize>().ok());
+        let mut game = Self {
+            world,
+            fonts,
+            index: 0,
+            active: Active::Title(0.0),
+            overlay: Some(Overlay::Main(Menu::new(3))),
+            hud: true,
+            sim: sim_at(0),
+            sim_overlay: env_flag("PRISON_SIM"),
+            story: Story::default(),
+        };
+        if let Some(i) = start {
+            game.go(e, i);
+        }
+        Ok(game)
+    }
+
+    fn update(&mut self, e: &mut Engine, dt: f32) {
+        // Debug: PRISON_TIMESCALE speeds the clock up (slow software GPUs
+        // hit the engine's 0.1 s step clamp and fall behind real time).
+        let dt = dt * std::env::var("PRISON_TIMESCALE").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0);
+        if self.overlay.is_some() {
+            self.update_overlay(e);
+        } else {
+            self.update_keys(e);
+        }
+        let frozen = self.overlay.is_some();
+
+        match &mut self.active {
+            Active::Title(t) => {
+                *t += dt;
+                title_backdrop(e, &self.world);
+            }
+            Active::WakeUp(s) => {
+                if !frozen {
+                    s.update(e, &self.world, &mut self.sim, dt);
+                }
+                s.draw(e, &self.world);
+            }
+            Active::Play(s) => {
+                if !frozen {
+                    s.update(e, &self.world, &mut self.sim, &mut self.story, dt);
+                }
+                s.draw(e, &self.world);
+            }
+            Active::End(t) => {
+                *t += dt;
+                title_backdrop(e, &self.world);
+            }
+        }
+        // Debug: PRISON_CHAIN plays the scenes back to back (with
+        // PRISON_AUTO, the whole demo by itself).
+        let finished = match &self.active {
+            Active::WakeUp(s) => s.finished(),
+            Active::Play(s) => s.done().then(|| s.done_for()),
+            _ => None,
+        };
+        if !frozen && env_flag("PRISON_CHAIN") && finished.is_some_and(|t| t > 3.0) {
+            self.go(e, self.index + 1);
+        }
+        // The population follows the player (the scene syncs its body).
+        if !frozen
+            && matches!(self.active, Active::WakeUp(_) | Active::Play(_))
+            && let Some(p) = self.sim.agent(self.sim.player())
+        {
+            let focus = Focus { pos: p.pos, place: Some(p.loc.place()) };
+            self.sim.tick(dt as f64, focus);
+        }
+        self.draw_ui(e);
+    }
+}
+
+/// Slow drift across the hall behind title cards.
+fn title_backdrop(e: &mut Engine, w: &World) {
+    use atlas::math::{DVec3, Vec3};
+    let t = e.elapsed() as f32;
+    let r = e.renderer();
+    let x = (t * 0.05).sin() * 6.0;
+    let eye = Vec3::new(x, 4.6, 8.0);
+    let target = Vec3::new(x * 0.6 - 2.0, 2.0, 0.0);
+    r.set_camera(atlas::render::Camera { position: DVec3::new(eye.x as f64, eye.y as f64, eye.z as f64), forward: (target - eye).normalize_or_zero(), fov_y: 55f32.to_radians(), near: 0.1 });
+    let mut env = scenes::wakeup::morning(w.level.sun_dir);
+    env.shadow_center = Some(DVec3::new(0.0, 2.0, 3.0));
+    env.shadow_extent = 16.0;
+    r.set_environment(env);
+    r.draw_batch(&w.level.batch);
+    r.draw_batch(&w.level.yard);
+    for l in &w.level.lights {
+        r.add_light(*l);
+    }
+}
+
+impl Prison {
+    /// Keys while playing (no menu open).
+    fn update_keys(&mut self, e: &mut Engine) {
+        let input = e.input();
+        if input.was_pressed(Key::Escape) {
+            match self.active {
+                Active::End(_) => e.quit(),
+                _ => self.overlay = Some(Overlay::Pause(Menu::new(4))),
+            }
+            return;
+        }
+        let next = input.was_pressed(Key::N) || (matches!(self.active, Active::End(_)) && input.was_pressed(Key::Enter));
+        let prev = input.was_pressed(Key::B);
+        let restart = input.was_pressed(Key::R);
+        if input.was_pressed(Key::F1) {
+            self.hud = !self.hud;
+        }
+        if input.was_pressed(Key::F3) {
+            self.sim_overlay = !self.sim_overlay;
+        }
+        if next {
+            match self.active {
+                Active::End(_) => self.back_to_title(e),
+                _ => self.go(e, self.index + 1),
+            }
+        } else if prev {
+            let i = match self.active {
+                Active::End(_) => SCENES.len() - 1,
+                _ => self.index.saturating_sub(1),
+            };
+            self.go(e, i);
+        } else if restart && !matches!(self.active, Active::End(_)) {
+            self.go(e, self.index);
+        }
+    }
+
+    fn update_overlay(&mut self, e: &mut Engine) {
+        let Some(overlay) = &mut self.overlay else { return };
+        let esc = e.input().was_pressed(Key::Escape);
+        match overlay {
+            Overlay::Main(m) => {
+                if esc {
+                    e.quit();
+                    return;
+                }
+                match m.update(e) {
+                    Some(MAIN_START) => self.go(e, 0),
+                    Some(MAIN_OPTIONS) => self.overlay = Some(Overlay::Options(Box::new(Options::new(e)), false)),
+                    Some(MAIN_QUIT) => e.quit(),
+                    _ => {}
+                }
+            }
+            Overlay::Pause(m) => {
+                if esc {
+                    self.overlay = None;
+                    return;
+                }
+                match m.update(e) {
+                    Some(PAUSE_RESUME) => self.overlay = None,
+                    Some(PAUSE_OPTIONS) => self.overlay = Some(Overlay::Options(Box::new(Options::new(e)), true)),
+                    Some(PAUSE_TITLE) => self.back_to_title(e),
+                    Some(PAUSE_QUIT) => e.quit(),
+                    _ => {}
+                }
+            }
+            Overlay::Options(o, from_pause) => {
+                if o.update(e) {
+                    let from_pause = *from_pause;
+                    let mut m = Menu::new(if from_pause { 4 } else { 3 });
+                    m.sel = 1;
+                    self.overlay = Some(if from_pause { Overlay::Pause(m) } else { Overlay::Main(m) });
+                }
+            }
+        }
+    }
+
+    fn drop_scene(&mut self, e: &mut Engine) {
+        match std::mem::replace(&mut self.active, Active::End(0.0)) {
+            Active::WakeUp(s) => s.dispose(e.renderer()),
+            Active::Play(s) => s.dispose(e.renderer()),
+            other => self.active = other,
+        }
+    }
+
+    fn back_to_title(&mut self, e: &mut Engine) {
+        e.audio().stop_all(0.4);
+        self.drop_scene(e);
+        self.active = Active::Title(0.0);
+        self.overlay = Some(Overlay::Main(Menu::new(3)));
+    }
+
+    fn go(&mut self, e: &mut Engine, index: usize) {
+        // Every scene starts from silence, with the prison as it is at
+        // that hour and the story so far (defaults for skipped scenes).
+        e.audio().stop_all(0.4);
+        self.drop_scene(e);
+        self.overlay = None;
+        self.index = index.min(SCENES.len());
+        if self.index == 0 {
+            self.story = Story::default();
+        }
+        self.story.assume_before(self.index);
+        self.active = if self.index >= SCENES.len() {
+            Active::End(0.0)
+        } else if self.index == 0 {
+            self.sim = sim_at(0);
+            match WakeUp::new(&self.world, e.renderer()) {
+                Ok(mut s) => {
+                    s.bind(&mut self.sim);
+                    Active::WakeUp(Box::new(s))
+                }
+                Err(err) => {
+                    atlas::error!("scene 1: {err}");
+                    Active::End(0.0)
+                }
+            }
+        } else {
+            self.sim = sim_at(self.index);
+            Active::Play(Box::new(PlayScene::new(self.index, e.renderer(), &self.world, &mut self.sim, &mut self.story)))
+        };
+        info!("scene → {}  {:?}", self.index, self.story);
+    }
+
+    fn draw_ui(&mut self, e: &mut Engine) {
+        let hud = self.hud;
+        let ui = e.renderer().ui();
+        let mut u = Ui::new(ui, &self.fonts);
+        let f = &self.fonts;
+        let count = SCENES.len();
+        match &mut self.active {
+            Active::Title(_) if matches!(self.overlay, Some(Overlay::Options(..))) => {}
+            Active::Title(t) => {
+                let a = |from: f32| ((*t - from) / 1.2).clamp(0.0, 1.0);
+                u.fade(0.55);
+                let w = (a(0.2) * 255.0) as u8;
+                u.centered(f.medium, 200.0, 26.0, ACCENT.with_alpha(w), tr("title.header"));
+                u.centered(f.bold, 250.0, 96.0, Color::WHITE.with_alpha((a(0.6) * 255.0) as u8), "EVERWORLD: PRISON");
+                u.centered(f.bold, 380.0, 40.0, DIM.with_alpha((a(1.4) * 255.0) as u8), tr("title.block"));
+                u.centered(f.medium, 440.0, 34.0, Color::WHITE.with_alpha((a(2.2) * 255.0) as u8), tr("title.tagline"));
+                u.centered(f.regular, 1000.0, 20.0, DIM.with_alpha((a(3.0) * 200.0) as u8), tr("title.keys"));
+            }
+            Active::WakeUp(s) => {
+                s.hud = hud;
+                s.draw_ui(&mut u, &self.world);
+                if hud {
+                    u.scene_bar(SCENES[0].time, SCENES[0].title(), 0, count);
+                }
+            }
+            Active::Play(s) => {
+                s.play.show_hud = hud;
+                s.draw_ui(&mut u);
+                if hud {
+                    let i = self.index;
+                    u.scene_bar(SCENES[i].time, SCENES[i].title(), i, count);
+                }
+            }
+            Active::End(t) => {
+                let a = ((*t) / 1.5).clamp(0.0, 1.0);
+                let al = (a * 255.0) as u8;
+                u.fade(0.85);
+                u.centered(f.bold, 260.0, 80.0, Color::WHITE.with_alpha(al), tr("end.title"));
+                u.centered(f.medium, 370.0, 32.0, DIM.with_alpha(al), tr("end.subtitle"));
+                let mut y = 470.0;
+                for line in story_summary(&self.story) {
+                    u.centered(f.regular, y, 26.0, Color::WHITE.with_alpha((a * 220.0) as u8), &line);
+                    y += 44.0;
+                }
+                u.centered(f.regular, 1000.0, 22.0, DIM.with_alpha((a * 200.0) as u8), tr("end.keys"));
+            }
+        }
+        match &self.overlay {
+            Some(Overlay::Main(m)) => {
+                let items = [(tr("menu.start").to_owned(), String::new()), (tr("menu.options").to_owned(), String::new()), (tr("menu.quit").to_owned(), String::new())];
+                u.menu("", &items, m.sel, 520.0, 1.0);
+            }
+            Some(Overlay::Pause(m)) => {
+                u.fade(0.6);
+                let items = [
+                    (tr("menu.resume").to_owned(), String::new()),
+                    (tr("menu.options").to_owned(), String::new()),
+                    (tr("menu.title").to_owned(), String::new()),
+                    (tr("menu.quit").to_owned(), String::new()),
+                ];
+                u.menu(tr("menu.paused"), &items, m.sel, 330.0, 1.0);
+            }
+            Some(Overlay::Options(o, _)) => o.draw(&mut u),
+            None => {}
+        }
+        if self.sim_overlay {
+            sim_overlay::draw(&mut u, &self.sim);
+        }
+    }
+}
+
+/// The end screen's recap of the player's choices.
+fn story_summary(s: &Story) -> Vec<String> {
+    use story::{FightChoice, MessTalk, Package, Stop};
+    let mut out = Vec::new();
+    if let Some(m) = s.mess_talk {
+        out.push(tr(match m {
+            MessTalk::AskedWho => "end.mess.who",
+            MessTalk::Ignored => "end.mess.ignored",
+            MessTalk::AskedEscape => "end.mess.escape",
+        })
+        .to_owned());
+    }
+    if let Some(f) = s.fight {
+        out.push(tr(match f {
+            FightChoice::BrokeUp => "end.fight.broke",
+            FightChoice::Joined => "end.fight.joined",
+            FightChoice::Snooped => "end.fight.snooped",
+            FightChoice::Watched => "end.fight.watched",
+        })
+        .to_owned());
+    }
+    out.push(tr(match s.package {
+        Package::None => "end.package.none",
+        Package::Carried => "end.package.carried",
+        Package::Hidden => "end.package.hidden",
+        Package::Confiscated => "end.package.confiscated",
+    })
+    .to_owned());
+    if let Some(st) = s.stop {
+        out.push(tr(match st {
+            Stop::TalkedOut => "end.stop.talked",
+            Stop::Searched => "end.stop.searched",
+            Stop::Fled => "end.stop.fled",
+        })
+        .to_owned());
+    }
+    if let Some(i) = s.in_on_it {
+        out.push(tr(if i { "end.in.yes" } else { "end.in.no" }).to_owned());
+    }
+    out.push(trf("end.stats", &[("trust", &s.trust), ("suspicion", &format!("{:.0}", s.suspicion * 100.0))]));
+    out
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--sim-bench") {
+        sim::bench::run(&args[1..]);
+        return ExitCode::SUCCESS;
+    }
+    atlas::run::<Prison>(&AppDesc { title: "EVERWORLD: PRISON", id: "prison", settings_path: Path::new("settings.cfg"), base_language: Some(include_str!("../lang/en.lang")) })
+}
