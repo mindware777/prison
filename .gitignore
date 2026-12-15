@@ -9,3 +9,6 @@ __pycache__/
 # Partial downloads / OS noise
 *.part
 .DS_Store
+
+# Concept art / reference images stay local.
+/arts/
