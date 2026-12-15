@@ -6,11 +6,12 @@
 
 ## 원칙
 
-1. **CC0를 기본으로 한다.** 상업 사용, 수정, 재배포까지 자유로운 소스만 자동 다운로드한다.
-2. **CC0가 아닌 무료 소스**(Megascans, Mixamo, Sonniss)는 게임에 넣는 것은 가능하지만
-   **원본 파일 재배포는 금지**다. 공개 저장소에 올리지 않는다.
+1. **CC0를 기본으로 하고, CC BY 4.0을 허용한다.** CC BY 에셋은 저자·출처·라이선스를
+   `THIRD_PARTY_ASSETS.md`와 게임 크레딧에 표기한다.
+2. **CC0가 아닌 무료 소스**(Fab Standard, Megascans, Mixamo, Sonniss)는 게임에 넣는 것은
+   가능하지만 **원본 파일 재배포는 금지**다. 공개 저장소에 올리지 않는다.
 3. `assets/`는 `.gitignore`에 등록되어 있다. 스크립트와 이 문서만 커밋한다.
-4. Sketchfab 등 모델별 라이선스는 다운로드 페이지에서 **개별 확인**한다.
+4. Fab/Sketchfab 등 모델별 라이선스는 다운로드 페이지에서 **개별 확인**한다.
 
 ## 자동 다운로드
 
@@ -29,7 +30,31 @@ python3 tools/fetch_assets.py --list
 | [ambientCG](https://ambientcg.com) | **CC0** | 철망·그레이팅·그래피티·물웅덩이 등 8종 | 2K JPG |
 | [KinemIQ](https://kinemiq.itch.io/free-game-animations) | **CC0** | 애니메이션 클립 (GLB + FBX) | 걷기/뛰기/전투/좀비 등 |
 | [Kenney](https://kenney.nl) | **CC0** | 로우폴리 블록아웃 킷 | `libreworld/assets/kenney`에서 복사 |
-| [VitruvianGodot](https://github.com/ibrews/VitruvianGodot) | **CC0** (에셋) / MIT (코드) | 포토리얼 휴먼, FACS 표정 | Godot 4.6 Forward+ |
+| [VitruvianGodot](https://github.com/ibrews/VitruvianGodot) | **CC0** (에셋) / MIT (코드) | 포토리얼 휴먼, FACS 표정 | Godot 4.6 프로젝트 |
+
+### Fab (감옥 전용 보강)
+
+Fab의 무료 리스팅을 카테고리별로 받는다. 전체 목록·선정 이유·ATLAS 검증 결과는
+[FAB_ASSETS.md](FAB_ASSETS.md) 참고.
+
+```bash
+python3 tools/fetch_fab.py --list
+python3 tools/fetch_fab.py
+python3 tools/fetch_fab.py --png     # ATLAS용 JPEG→PNG 변환
+```
+
+| 에셋 | 판매자 | 라이선스 | 포맷 | 용도 |
+|---|---|---|---|---|
+| Free Prison Cell Sampler | AssetsFactory | Fab Standard | GLB | 감방 프롭 15종 |
+| PSX Prison Kit Free – Cell Block Sampler | heyheythere | CC BY 4.0 | GLB | 감방/블록 구조 |
+| Abandoned Prison — Horror Props Bundle | SAMOOSAA | CC BY 4.0 | GLB | 문·벙크·식탁·울타리 |
+| Police Station / Police Offices | a9908244 | CC BY 4.0 | GLB | 경비실/경찰서 |
+| Metal Food Tray | Kami Rapacz | CC BY 4.0 | GLB | 식당 |
+| Laundry / Washing Machine | Elbolillo / Gerardo Justel | CC BY 4.0 | GLB | 세탁실 |
+| Tokyo Takeshiba PLATEAU v2 | Authentic Japan 3D Assets | CC BY 4.0 | FBX/BLEND | 도시 블록 |
+| FREE Testing Chamber | Larissa Sgobbo | CC BY 4.0 | GLB | 렌더러 검증 |
+| Survival Character | Arberry | Fab Standard | FBX | 캐릭터 (스킨 임포터 후) |
+| Mall Cop / Zombie / Ninja | Tony Flanagan | CC BY 4.0 | GLB | 애니메이션 테스트 |
 
 ### Poly Haven에서 받은 것
 
@@ -56,6 +81,7 @@ assets/
 ├── ambientcg/<AssetId>/            # 2K JPG 머티리얼/데칼
 ├── animations/kinemiq/{glb,fbx}/   # CC0 클립
 ├── characters/VitruvianGodot/      # CC0 휴먼 (수동 클론)
+├── fab/<asset>/                    # Fab 무료 에셋 + _fab.json
 └── kenney/                         # CC0 블록아웃 킷 (수동 복사)
 ```
 
@@ -87,7 +113,7 @@ git sparse-checkout set --no-cone '/godot_project/' '/LICENSE' '/NOTICE.md'
 ```
 
 - 에셋은 CC0, 코드/셰이더는 MIT. `NOTICE.md` 참고.
-- Godot 4.6 Forward+ 기준. FACS 블렌드셰이프와 Mixamo 클립 포함.
+- Godot 4.6 프로젝트 기준. ATLAS로 옮기려면 GLB 변환과 스킨 임포터가 필요하다.
 
 ### 4. Kenney 블록아웃 킷
 
@@ -106,10 +132,15 @@ cp -r ../libreworld/assets/kenney assets/kenney
 
 ## 라이선스 함정
 
-- **Megascans / Mixamo / Sonniss는 CC0가 아니다.** 상업 게임에는 써도 되지만
+- **Fab Standard / Megascans / Mixamo / Sonniss는 CC0가 아니다.** 상업 게임에는 써도 되지만
   원본 파일을 공개 저장소에 올리면 안 된다.
-- **Sketchfab은 제목과 실제 라이선스가 다를 수 있다.** 다운로드 페이지의
+- **CC BY 4.0은 표기가 의무다.** 저자·에셋명·원본 링크·라이선스 링크를
+  `THIRD_PARTY_ASSETS.md`와 게임 크레딧에 남긴다.
+- **Sketchfab/Fab은 제목과 실제 라이선스가 다를 수 있다.** 다운로드 페이지의
   라이선스 필드를 반드시 확인한다. CC-BY는 출처 표기, CC-BY-NC는 상업 사용 불가.
+- **제목이 CC0라도 라이선스 필드가 CC-BY인 경우가 있다**(Wash Basin). 더 보수적인
+  라이선스로 취급한다.
+- **NoAI 조항이 붙은 에셋**은 라이브러리에서 제외한다(Modern Clothes Dryer).
 - **CC0도 상표·초상권까지 없애주지는 않는다.** 실제 자동차 브랜드, 로고,
   실존 인물을 닮은 캐릭터는 별도로 주의한다.
 - AI 생성 에셋(Grab3D, Mint, Meshy 커뮤니티)은 CC0라도 품질/권리 리스크가 있어
@@ -117,8 +148,9 @@ cp -r ../libreworld/assets/kenney assets/kenney
 
 ## 다음 단계
 
-1. Godot 4.6 프로젝트 생성 (`prison/`)
-2. `assets/polyhaven/models/modular_chainlink_fence`로 감옥 야드 버티컬 슬라이스
-3. `courtyard` / `courtyard_night` HDRI로 낮/밤 조명 테스트
-4. VitruvianGodot + KinemIQ로 수감자 플레이어 프로토타입
-5. Lore 도입 시 `assets/`를 그대로 마이그레이션
+1. ATLAS에서 감방 1칸 버티컬 슬라이스 (Free Prison Cell Sampler → `atlas-cook`)
+2. PSX Cell Block + Abandoned Prison으로 복도/블록 확장
+3. 식당/세탁실/운동장/경비실 확장
+4. Tokyo Takeshiba FBX → GLB 변환 후 도시 확장
+5. ATLAS 스킨/모프타깃 임포터 구현 → 캐릭터/애니메이션
+6. Lore 도입 시 `assets/`를 그대로 마이그레이션
