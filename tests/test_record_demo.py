@@ -12,7 +12,9 @@ from tools.record_demo import (  # noqa: E402
     CaptureConfig,
     Scene,
     allocate_card_seconds,
+    build_plan,
     ffmpeg_capture_cmd,
+    finalize_plan,
     game_env,
     parse_scenes,
     pick_display,
@@ -162,6 +164,44 @@ class CaptureHelperTests(unittest.TestCase):
     def test_pick_display_skips_existing(self):
         self.assertEqual(pick_display({":90", ":91"}), ":92")
         self.assertRegex(pick_display(set()), r"^:\d+$")
+
+
+class RecordingPlanTests(unittest.TestCase):
+    def test_build_plan_order_title_scenes_end(self):
+        scenes = parse_scenes(ROOT / "src/scenes/mod.rs")
+        plan = build_plan(scenes, 300.0)
+        self.assertEqual(plan[0].kind, "title")
+        self.assertEqual(plan[-1].kind, "end")
+        self.assertEqual(
+            [r.scene_index for r in plan if r.kind == "scene"], list(range(7))
+        )
+        self.assertAlmostEqual(plan[0].final_seconds, 6.0)
+        self.assertAlmostEqual(plan[0].raw_seconds, 6.5)
+
+    def test_finalize_plan_redistributes_to_hit_target(self):
+        scenes = parse_scenes(ROOT / "src/scenes/mod.rs")
+        plan = build_plan(scenes, 300.0)
+        playable = next(r for r in plan if r.kind == "scene" and r.scene_index == 0)
+        measured = {str(playable.path): 55.0}
+        out = finalize_plan(plan, measured, 300.0)
+        total = sum(r.final_seconds for r in out)
+        self.assertAlmostEqual(total, 300.0, places=6)
+        card = next(r for r in out if r.kind == "scene" and r.scene_index == 1)
+        self.assertEqual(card.raw_seconds, 5.0)
+        self.assertAlmostEqual(card.speed, 500.0 / card.final_seconds)
+        updated = next(r for r in out if r.kind == "scene" and r.scene_index == 0)
+        self.assertAlmostEqual(updated.final_seconds, 55.0)
+
+    def test_finalize_plan_requires_measurement_for_playable_scene(self):
+        scenes = parse_scenes(ROOT / "src/scenes/mod.rs")
+        plan = build_plan(scenes, 300.0)
+        with self.assertRaisesRegex(ValueError, "measurement"):
+            finalize_plan(plan, {}, 300.0)
+
+    def test_build_plan_errors_when_target_too_short(self):
+        scenes = parse_scenes(ROOT / "src/scenes/mod.rs")
+        with self.assertRaises(ValueError):
+            build_plan(scenes, 10.0)
 
 
 if __name__ == "__main__":
