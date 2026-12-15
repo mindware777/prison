@@ -261,5 +261,22 @@ class FilmCraftAssemblyTests(unittest.TestCase):
         self.assertAlmostEqual(speeds[0]["params"]["speed"], 13.514)
 
 
+class CliTests(unittest.TestCase):
+    def test_cli_rejects_short_target_before_recording(self):
+        proc = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / "tools/record_demo.py"),
+                "--target-seconds",
+                "5",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("target", proc.stderr.lower())
+
+
 if __name__ == "__main__":
     unittest.main()

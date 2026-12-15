@@ -6,13 +6,16 @@ then assembles and exports a FilmCraft project through filmcraft-cli.
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import json
 import os
 import re
+import shutil
 import subprocess
+import sys
 import time
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 
@@ -685,11 +688,12 @@ def assemble_with_filmcraft(
     follow_up = build_filmcraft_commands(
         "EVERWORLD: PRISON DEMO", recordings, imported, width, height, fps
     )
+    placement = [c for c in follow_up if c["id"] != "clip.speedDuration"]
     with commands_path.open("w", encoding="utf-8") as out:
         for command in initial + follow_up:
             out.write(json.dumps(command, ensure_ascii=False) + "\n")
     _invoke_filmcraft(
-        ["--project", str(project), "--save", "run", "-"], follow_up, log_path
+        ["--project", str(project), "--save", "run", "-"], placement, log_path
     )
 
     inspect = subprocess.run(
@@ -702,6 +706,34 @@ def assemble_with_filmcraft(
         log.write(inspect.stdout + inspect.stderr)
     if inspect.returncode != 0:
         raise RuntimeError(f"FilmCraft inspect failed: {inspect.stderr or inspect.stdout}")
+    sequence = json.loads(inspect.stdout)
+    v1_names = {
+        item.get("name"): item.get("clip")
+        for track in sequence.get("video", [])
+        if track.get("name") == "Video 1"
+        for item in track.get("items", [])
+    }
+    clip_ids: dict[str, int] = {}
+    for rec in recordings:
+        clip_id = v1_names.get(rec.path.name)
+        if clip_id is None:
+            raise RuntimeError(
+                f"placed clip {rec.path.name} was not found on Video 1"
+            )
+        clip_ids[str(rec.path)] = clip_id
+    speed_commands = [
+        c
+        for c in build_filmcraft_commands(
+            "EVERWORLD: PRISON DEMO", recordings, clip_ids, width, height, fps
+        )
+        if c["id"] == "clip.speedDuration"
+    ]
+    if speed_commands:
+        _invoke_filmcraft(
+            ["--project", str(project), "--save", "run", "-"],
+            speed_commands,
+            log_path,
+        )
     return project, commands_path
 
 
@@ -810,3 +842,232 @@ def verify_export(
     if errors:
         raise RuntimeError("export verification failed: " + "; ".join(errors))
     return report
+
+
+def save_plan(
+    path: Path,
+    recordings: list[Recording],
+    target_seconds: float,
+    width: int,
+    height: int,
+    fps: int,
+) -> None:
+    payload = {
+        "target_seconds": target_seconds,
+        "width": width,
+        "height": height,
+        "fps": fps,
+        "recordings": [
+            {**asdict(rec), "path": str(rec.path)} for rec in recordings
+        ],
+    }
+    Path(path).write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+
+
+def load_plan(path: Path) -> tuple[list[Recording], dict]:
+    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    recordings = []
+    for raw in data["recordings"]:
+        recordings.append(
+            Recording(
+                kind=raw["kind"],
+                scene_index=raw["scene_index"],
+                label=raw["label"],
+                path=Path(raw["path"]),
+                raw_seconds=float(raw["raw_seconds"]),
+                final_seconds=float(raw["final_seconds"]),
+                speed=float(raw["speed"]),
+                source_in=float(raw.get("source_in", 0.0)),
+            )
+        )
+    return recordings, data
+
+
+def check_dependencies(binary: Path, need_capture: bool) -> None:
+    needed = ["ffmpeg", "ffprobe"]
+    if need_capture:
+        needed += ["Xvfb"]
+    missing = [name for name in needed if shutil.which(name) is None]
+    if missing:
+        raise RuntimeError("missing dependencies: " + ", ".join(missing))
+    if not binary.is_file():
+        raise FileNotFoundError(
+            f"game binary not found: {binary} (run with --build or cargo build)"
+        )
+    probe = subprocess.run(
+        FILMCRAFT + ["--version"], capture_output=True, text=True
+    )
+    if probe.returncode != 0:
+        raise RuntimeError(
+            "filmcraft-cli is not available via flatpak: "
+            + (probe.stderr or probe.stdout).strip()
+        )
+
+
+def _resolve_binary(repo_root: Path, args) -> Path:
+    if args.build:
+        proc = subprocess.run(
+            ["cargo", "build", "--release"], cwd=str(repo_root)
+        )
+        if proc.returncode != 0:
+            raise RuntimeError("cargo build --release failed")
+        return repo_root / "target/release/prison"
+    if args.binary:
+        path = Path(args.binary)
+        return path if path.is_absolute() else repo_root / path
+    release = repo_root / "target/release/prison"
+    return release if release.is_file() else repo_root / "target/debug/prison"
+
+
+def _audio_monitor() -> str | None:
+    proc = subprocess.run(
+        ["pactl", "get-default-sink"], capture_output=True, text=True
+    )
+    if proc.returncode != 0:
+        return None
+    sink = proc.stdout.strip()
+    return f"{sink}.monitor" if sink else None
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Record the EVERWORLD: PRISON demo and assemble it with FilmCraft."
+    )
+    parser.add_argument("--target-seconds", type=float, default=300.0)
+    parser.add_argument("--output-dir", type=Path, default=Path("demo"))
+    parser.add_argument("--record-only", action="store_true")
+    parser.add_argument("--assemble-only", action="store_true")
+    parser.add_argument("--binary", type=Path, default=None)
+    parser.add_argument("--width", type=int, default=1920)
+    parser.add_argument("--height", type=int, default=1080)
+    parser.add_argument("--fps", type=int, default=30)
+    parser.add_argument("--timescale", type=float, default=1.0)
+    parser.add_argument("--audio", action="store_true")
+    parser.add_argument("--build", action="store_true")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_arg_parser()
+    args = parser.parse_args(argv)
+    if args.record_only and args.assemble_only:
+        parser.error("--record-only and --assemble-only are mutually exclusive")
+    repo_root = Path(__file__).resolve().parents[1]
+    output_dir = args.output_dir
+    if not output_dir.is_absolute():
+        output_dir = repo_root / output_dir
+    output_dir.mkdir(parents=True, exist_ok=True)
+    clips_dir = output_dir / "clips"
+    clips_dir.mkdir(parents=True, exist_ok=True)
+    plan_path = clips_dir / "plan.json"
+    log_path = output_dir / "build.log"
+
+    try:
+        scenes = parse_scenes(repo_root / "src/scenes/mod.rs")
+        if args.assemble_only:
+            recorded, meta = load_plan(plan_path)
+            target_seconds = float(meta["target_seconds"])
+            width = int(meta.get("width", args.width))
+            height = int(meta.get("height", args.height))
+            fps = int(meta.get("fps", args.fps))
+            measured = {str(rec.path): rec.raw_seconds for rec in recorded}
+            final_plan = finalize_plan(
+                [
+                    replace(rec, final_seconds=0.0 if scenes[rec.scene_index].playable else rec.final_seconds)
+                    if rec.kind == "scene" and rec.scene_index is not None and scenes[rec.scene_index].playable
+                    else rec
+                    for rec in recorded
+                ],
+                measured,
+                target_seconds,
+            )
+            binary = _resolve_binary(repo_root, args)
+            check_dependencies(binary, need_capture=False)
+        else:
+            plan = build_plan(scenes, args.target_seconds)
+            binary = _resolve_binary(repo_root, args)
+            check_dependencies(binary, need_capture=True)
+            audio_monitor = _audio_monitor() if args.audio else None
+            if args.audio and audio_monitor is None:
+                print("[warn] audio capture unavailable; recording silent", file=sys.stderr)
+            cfg = CaptureConfig(
+                width=args.width,
+                height=args.height,
+                fps=args.fps,
+                timescale=args.timescale,
+                audio_device=audio_monitor,
+            )
+            audio_setting = "default" if audio_monitor else "none"
+            with temporary_settings(
+                repo_root, args.width, args.height, audio_device=audio_setting
+            ):
+                recorded = record_all(
+                    repo_root,
+                    output_dir,
+                    scenes,
+                    plan,
+                    cfg,
+                    binary,
+                    log=lambda msg: print(msg, flush=True),
+                )
+            measured = {str(rec.path): rec.raw_seconds for rec in recorded}
+            final_plan = finalize_plan(plan, measured, args.target_seconds)
+            save_plan(plan_path, recorded, args.target_seconds, args.width, args.height, args.fps)
+            target_seconds = args.target_seconds
+            width, height, fps = args.width, args.height, args.fps
+            if args.record_only:
+                print(f"[done] recorded clips and plan: {plan_path}", flush=True)
+                return 0
+
+        print(
+            f"[assemble] {len(final_plan)} clips, target {target_seconds:.1f}s",
+            flush=True,
+        )
+        project, commands_path = assemble_with_filmcraft(
+            repo_root,
+            output_dir,
+            final_plan,
+            scenes,
+            width,
+            height,
+            fps,
+            log_path,
+        )
+        output = output_dir / "everworld-prison-demo.mp4"
+        print("[export] rendering H.264 1920x1080 30fps…", flush=True)
+        export_movie(project, output, log_path)
+        print("[verify] probing export and extracting review frames…", flush=True)
+        report = verify_export(output, sum(r.final_seconds for r in final_plan), output_dir)
+        report["project"] = str(project)
+        report["commands"] = str(commands_path)
+        report["clips"] = [
+            {
+                "kind": r.kind,
+                "scene_index": r.scene_index,
+                "label": r.label,
+                "path": f"clips/{r.path}",
+                "raw_seconds": round(r.raw_seconds, 3),
+                "final_seconds": round(r.final_seconds, 3),
+                "speed": round(r.speed, 3),
+            }
+            for r in final_plan
+        ]
+        (output_dir / "verification.json").write_text(
+            json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
+        meta = report["metadata"]
+        print(
+            f"[done] {output} ({meta['duration']:.1f}s, {meta['width']}x{meta['height']}, "
+            f"{meta['fps']}fps, {meta['codec']})",
+            flush=True,
+        )
+        return 0
+    except Exception as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
