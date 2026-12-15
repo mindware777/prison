@@ -10,9 +10,12 @@ sys.path.insert(0, str(ROOT))
 
 from tools.record_demo import (  # noqa: E402
     CaptureConfig,
+    Recording,
     Scene,
     allocate_card_seconds,
+    build_filmcraft_commands,
     build_plan,
+    check_metadata,
     ffmpeg_capture_cmd,
     finalize_plan,
     game_env,
@@ -202,6 +205,60 @@ class RecordingPlanTests(unittest.TestCase):
         scenes = parse_scenes(ROOT / "src/scenes/mod.rs")
         with self.assertRaises(ValueError):
             build_plan(scenes, 10.0)
+
+
+class FilmCraftAssemblyTests(unittest.TestCase):
+    def test_check_metadata_accepts_target_within_tolerance(self):
+        meta = {
+            "duration": 300.5,
+            "width": 1920,
+            "height": 1080,
+            "fps": 30.0,
+            "codec": "h264",
+        }
+        self.assertEqual(check_metadata(meta, 300.0), [])
+
+    def test_check_metadata_reports_duration_resolution_fps_codec(self):
+        meta = {
+            "duration": 200.0,
+            "width": 1280,
+            "height": 720,
+            "fps": 24.0,
+            "codec": "hevc",
+        }
+        errors = check_metadata(meta, 300.0)
+        self.assertEqual(len(errors), 4)
+
+    def test_build_filmcraft_commands_places_timeline_and_markers(self):
+        recs = [
+            Recording("title", None, "타이틀", Path("t.mp4"), 6.5, 6.0, 100.0),
+            Recording("scene", 0, "기상", Path("s0.mp4"), 55.0, 55.0, 100.0),
+            Recording(
+                "scene",
+                1,
+                "감옥의 일상",
+                Path("s1.mp4"),
+                5.0,
+                37.0,
+                5.0 / 37.0 * 100.0,
+            ),
+            Recording("end", None, "DEMO COMPLETE", Path("e.mp4"), 6.0, 6.0, 100.0),
+        ]
+        imported = {str(r.path): i + 1 for i, r in enumerate(recs)}
+        cmds = build_filmcraft_commands("demo", recs, imported, 1920, 1080, 30)
+        place = [c for c in cmds if c["id"] == "timeline.place"]
+        self.assertEqual(len(place), 4)
+        self.assertEqual(place[0]["params"]["duration"], {"seconds": 6.0})
+        self.assertAlmostEqual(place[1]["params"]["seconds"], 6.0)
+        self.assertEqual(place[1]["params"]["duration"], {"seconds": 55.0})
+        self.assertAlmostEqual(place[2]["params"]["seconds"], 61.0)
+        self.assertAlmostEqual(place[3]["params"]["seconds"], 66.0)
+        self.assertTrue(any(c["id"] == "markers.addRange" for c in cmds))
+        speeds = [c for c in cmds if c["id"] == "clip.speedDuration"]
+        self.assertEqual(len(speeds), 1)
+        self.assertTrue(speeds[0]["params"]["ripple"])
+        self.assertEqual(speeds[0]["params"]["clips"], [imported[str(recs[2].path)]])
+        self.assertAlmostEqual(speeds[0]["params"]["speed"], 13.514)
 
 
 if __name__ == "__main__":

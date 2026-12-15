@@ -7,6 +7,7 @@ then assembles and exports a FilmCraft project through filmcraft-cli.
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import re
 import subprocess
@@ -492,3 +493,320 @@ def record_all(
             recorded.append(replace(rec, raw_seconds=seconds))
             log(f"[record]   {seconds:.2f}s")
     return recorded
+
+
+TICKS = 254016000000
+FILMCRAFT = ["flatpak", "run", "--command=filmcraft-cli", "ai.storyteller.filmcraft"]
+
+
+def check_metadata(
+    meta: dict,
+    expected_seconds: float,
+    tolerance: float = 3.0,
+    width: int = 1920,
+    height: int = 1080,
+    fps: float = 30.0,
+    codec: str = "h264",
+) -> list[str]:
+    errors: list[str] = []
+    duration = float(meta.get("duration", 0.0))
+    if abs(duration - expected_seconds) > tolerance:
+        errors.append(
+            f"duration {duration:.2f}s is not within ±{tolerance:.2f}s of {expected_seconds:.2f}s"
+        )
+    if meta.get("width") != width or meta.get("height") != height:
+        errors.append(
+            f"resolution {meta.get('width')}x{meta.get('height')} != {width}x{height}"
+        )
+    meta_fps = float(meta.get("fps", 0.0))
+    if abs(meta_fps - fps) > 0.05:
+        errors.append(f"fps {meta_fps:.3f} != {fps:.3f}")
+    if meta.get("codec") != codec:
+        errors.append(f"codec {meta.get('codec')!r} != {codec!r}")
+    return errors
+
+
+def build_filmcraft_commands(
+    project_name: str,
+    recordings: list[Recording],
+    imported: dict[str, int],
+    width: int,
+    height: int,
+    fps: int,
+) -> list[dict]:
+    del project_name
+    start = 0.0
+    final_start = 0.0
+    commands: list[dict] = []
+    card_indices: list[int] = []
+    for index, rec in enumerate(recordings):
+        item = imported[str(rec.path)]
+        if rec.kind in ("title", "end"):
+            place_seconds = rec.final_seconds
+        else:
+            place_seconds = rec.raw_seconds
+        params = {
+            "item": item,
+            "track": "V1",
+            "seconds": round(start, 6),
+            "duration": {"seconds": round(place_seconds, 6)},
+            "insert": False,
+            "video": True,
+            "audio": True,
+            "matchSequence": False,
+        }
+        if rec.source_in:
+            params["sourceIn"] = {"seconds": rec.source_in}
+        commands.append({"id": "timeline.place", "params": params})
+        commands.append(
+            {
+                "id": "markers.addRange",
+                "params": {
+                    "time": round(final_start * TICKS),
+                    "durationFrames": max(1, round(rec.final_seconds * fps)),
+                    "name": rec.label,
+                },
+            }
+        )
+        if rec.kind == "scene" and abs(rec.speed - 100.0) > 1e-6:
+            card_indices.append(index)
+        start += place_seconds
+        final_start += rec.final_seconds
+    for index in reversed(card_indices):
+        rec = recordings[index]
+        commands.append(
+            {
+                "id": "clip.speedDuration",
+                "params": {
+                    "clips": [imported[str(rec.path)]],
+                    "speed": round(rec.speed, 3),
+                    "ripple": True,
+                },
+            }
+        )
+    return commands
+
+
+def _invoke_filmcraft(
+    args: list[str], commands: list[dict], log_path: Path
+) -> list[dict]:
+    serialized = "".join(
+        json.dumps(command, ensure_ascii=False) + "\n" for command in commands
+    )
+    proc = subprocess.run(
+        FILMCRAFT + args,
+        input=serialized,
+        capture_output=True,
+        text=True,
+    )
+    with Path(log_path).open("a", encoding="utf-8") as log:
+        log.write("$ filmcraft-cli " + " ".join(args) + "\n")
+        log.write(serialized)
+        log.write(proc.stdout)
+        log.write(proc.stderr)
+    if proc.returncode != 0:
+        raise RuntimeError(f"filmcraft-cli failed ({proc.returncode}): {proc.stderr or proc.stdout}")
+    results = [
+        json.loads(line)
+        for line in proc.stdout.splitlines()
+        if line.lstrip().startswith("{")
+    ]
+    if any(not row.get("ok", False) for row in results):
+        raise RuntimeError(f"filmcraft-cli command failed: {proc.stdout}")
+    return results
+
+
+def assemble_with_filmcraft(
+    repo_root: Path,
+    output_dir: Path,
+    recordings: list[Recording],
+    scenes: list[Scene],
+    width: int,
+    height: int,
+    fps: int,
+    log_path: Path,
+) -> tuple[Path, Path]:
+    del repo_root, scenes
+    output_dir = Path(output_dir)
+    clips_dir = output_dir / "clips"
+    output_dir.mkdir(parents=True, exist_ok=True)
+    project = output_dir / "everworld-prison-demo.fcproj"
+    commands_path = output_dir / "commands.jsonl"
+    project.unlink(missing_ok=True)
+    Path(log_path).write_text("", encoding="utf-8")
+
+    clips = [clips_dir / rec.path for rec in recordings]
+    for clip in clips:
+        if not clip.is_file():
+            raise FileNotFoundError(f"missing recorded clip: {clip}")
+    abs_paths = [str(clip.resolve()) for clip in clips]
+
+    initial = [
+        {"id": "file.newProject", "params": {"name": "EVERWORLD: PRISON DEMO"}},
+        {
+            "id": "file.newSequence",
+            "params": {
+                "name": "EVERWORLD: PRISON DEMO",
+                "width": width,
+                "height": height,
+                "fps": fps,
+                "video": 2,
+                "audio": 2,
+            },
+        },
+        {
+            "id": "file.import",
+            "params": {"paths": abs_paths, "imageSequence": False},
+        },
+    ]
+    results = _invoke_filmcraft(
+        ["--save-as", str(project), "run", "-"], initial, log_path
+    )
+    imported_result = next(
+        (row for row in results if row.get("id") == "file.import"),
+        None,
+    )
+    if imported_result is None:
+        raise RuntimeError("filmcraft-cli did not return an import result")
+    import_data = imported_result.get("result", {})
+    if import_data.get("errors"):
+        raise RuntimeError(f"FilmCraft import errors: {import_data['errors']}")
+    items = import_data.get("items", [])
+    if len(items) != len(recordings):
+        raise RuntimeError(
+            f"FilmCraft imported {len(items)} items, expected {len(recordings)}"
+        )
+    imported_by_abs = dict(zip(abs_paths, items))
+    imported = {
+        str(rec.path): imported_by_abs[str((clips_dir / rec.path).resolve())]
+        for rec in recordings
+    }
+
+    follow_up = build_filmcraft_commands(
+        "EVERWORLD: PRISON DEMO", recordings, imported, width, height, fps
+    )
+    with commands_path.open("w", encoding="utf-8") as out:
+        for command in initial + follow_up:
+            out.write(json.dumps(command, ensure_ascii=False) + "\n")
+    _invoke_filmcraft(
+        ["--project", str(project), "--save", "run", "-"], follow_up, log_path
+    )
+
+    inspect = subprocess.run(
+        FILMCRAFT + ["--project", str(project), "inspect", "sequence"],
+        capture_output=True,
+        text=True,
+    )
+    with Path(log_path).open("a", encoding="utf-8") as log:
+        log.write("$ filmcraft-cli inspect sequence\n")
+        log.write(inspect.stdout + inspect.stderr)
+    if inspect.returncode != 0:
+        raise RuntimeError(f"FilmCraft inspect failed: {inspect.stderr or inspect.stdout}")
+    return project, commands_path
+
+
+def export_movie(project: Path, output: Path, log_path: Path) -> None:
+    output = Path(output)
+    output.unlink(missing_ok=True)
+    command = {
+        "id": "file.exportMedia",
+        "params": {
+            "path": str(output.resolve()),
+            "format": "h264",
+            "width": 1920,
+            "height": 1080,
+            "fps": 30,
+            "bitrateKbps": 12000,
+            "bitrateMode": "vbr1Pass",
+            "hardwareEncoding": "off",
+            "audio": True,
+            "wait": True,
+        },
+    }
+    _invoke_filmcraft(
+        ["--project", str(project), "--save", "run", "-"], [command], log_path
+    )
+    if not output.is_file() or output.stat().st_size == 0:
+        raise RuntimeError(f"FilmCraft export did not produce {output}")
+
+
+def verify_export(
+    output: Path, expected_seconds: float, output_dir: Path
+) -> dict:
+    output = Path(output)
+    output_dir = Path(output_dir)
+    probe = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-print_format",
+            "json",
+            "-show_format",
+            "-show_streams",
+            str(output),
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if probe.returncode != 0:
+        raise RuntimeError(f"ffprobe failed for {output}: {probe.stderr.strip()}")
+    data = json.loads(probe.stdout)
+    video = next(
+        (s for s in data.get("streams", []) if s.get("codec_type") == "video"), None
+    )
+    if video is None:
+        raise RuntimeError(f"no video stream in {output}")
+    rate = video.get("r_frame_rate", "0/1")
+    num, _, den = rate.partition("/")
+    fps = float(num) / float(den or 1) if float(den or 1) else 0.0
+    meta = {
+        "duration": float(data.get("format", {}).get("duration", 0.0)),
+        "width": int(video.get("width", 0)),
+        "height": int(video.get("height", 0)),
+        "fps": round(fps, 3),
+        "codec": video.get("codec_name"),
+    }
+    errors = check_metadata(meta, expected_seconds)
+    review_dir = output_dir / "review"
+    review_dir.mkdir(parents=True, exist_ok=True)
+    frames: list[str] = []
+    duration = meta["duration"]
+    for index, fraction in enumerate((0.1, 0.3, 0.5, 0.7, 0.9), 1):
+        t = duration * fraction
+        frame = review_dir / f"frame-{index:02d}-{t:.1f}s.png"
+        frame.unlink(missing_ok=True)
+        proc = subprocess.run(
+            [
+                "ffmpeg",
+                "-y",
+                "-loglevel",
+                "error",
+                "-ss",
+                f"{t:.3f}",
+                "-i",
+                str(output),
+                "-frames:v",
+                "1",
+                str(frame),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0 or not frame.is_file() or frame.stat().st_size == 0:
+            errors.append(f"failed to extract review frame at {t:.2f}s")
+        else:
+            frames.append(str(frame))
+    report = {
+        "output": str(output),
+        "expected_seconds": expected_seconds,
+        "metadata": meta,
+        "errors": errors,
+        "frames": frames,
+    }
+    (output_dir / "verification.json").write_text(
+        json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    if errors:
+        raise RuntimeError("export verification failed: " + "; ".join(errors))
+    return report
