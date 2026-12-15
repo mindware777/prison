@@ -1,0 +1,11 @@
+# Fetched game assets are large and carry source-specific licenses.
+# They stay out of Git; see ASSETS.md for sources and the Lore migration plan.
+/assets/
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Partial downloads / OS noise
+*.part
+.DS_Store
