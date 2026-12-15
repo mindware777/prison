@@ -213,6 +213,7 @@ class Recording:
     final_seconds: float
     speed: float
     source_in: float = 0.0
+    game_seconds: float = 0.0
 
 
 CARD_RAW_SECONDS = 5.0
@@ -286,8 +287,11 @@ def finalize_plan(
         if seconds <= 0:
             raise ValueError(f"invalid measurement {seconds} for {key}")
         rec.raw_seconds = seconds
-        rec.final_seconds = seconds
-        rec.speed = 100.0
+        target = seconds
+        if rec.game_seconds > 0:
+            target = min(seconds, rec.game_seconds + 3.0)
+        rec.final_seconds = target
+        rec.speed = seconds / target * 100.0
     fixed = sum(
         rec.final_seconds
         for rec in out
@@ -493,8 +497,14 @@ def record_all(
             seconds = probe_duration(clip_path)
             if seconds <= 0:
                 raise RuntimeError(f"recorded empty clip {clip_path}")
-            recorded.append(replace(rec, raw_seconds=seconds))
-            log(f"[record]   {seconds:.2f}s")
+            game_seconds = 0.0
+            if mode == "playable":
+                log_text = game_log.read_text(encoding="utf-8", errors="replace")
+                ticks = [float(x) for x in re.findall(r"\bt=([0-9]+(?:\.[0-9]+)?)", log_text)]
+                if ticks:
+                    game_seconds = max(ticks)
+            recorded.append(replace(rec, raw_seconds=seconds, game_seconds=game_seconds))
+            log(f"[record]   {seconds:.2f}s" + (f" (sim {game_seconds:.1f}s)" if game_seconds else ""))
     return recorded
 
 
@@ -880,6 +890,7 @@ def load_plan(path: Path) -> tuple[list[Recording], dict]:
                 final_seconds=float(raw["final_seconds"]),
                 speed=float(raw["speed"]),
                 source_in=float(raw.get("source_in", 0.0)),
+                game_seconds=float(raw.get("game_seconds", 0.0)),
             )
         )
     return recordings, data
@@ -973,16 +984,7 @@ def main(argv: list[str] | None = None) -> int:
             height = int(meta.get("height", args.height))
             fps = int(meta.get("fps", args.fps))
             measured = {str(rec.path): rec.raw_seconds for rec in recorded}
-            final_plan = finalize_plan(
-                [
-                    replace(rec, final_seconds=0.0 if scenes[rec.scene_index].playable else rec.final_seconds)
-                    if rec.kind == "scene" and rec.scene_index is not None and scenes[rec.scene_index].playable
-                    else rec
-                    for rec in recorded
-                ],
-                measured,
-                target_seconds,
-            )
+            final_plan = finalize_plan(recorded, measured, target_seconds)
             binary = _resolve_binary(repo_root, args)
             check_dependencies(binary, need_capture=False)
         else:
@@ -1013,8 +1015,8 @@ def main(argv: list[str] | None = None) -> int:
                     log=lambda msg: print(msg, flush=True),
                 )
             measured = {str(rec.path): rec.raw_seconds for rec in recorded}
-            final_plan = finalize_plan(plan, measured, args.target_seconds)
             save_plan(plan_path, recorded, args.target_seconds, args.width, args.height, args.fps)
+            final_plan = finalize_plan(recorded, measured, args.target_seconds)
             target_seconds = args.target_seconds
             width, height, fps = args.width, args.height, args.fps
             if args.record_only:

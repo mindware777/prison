@@ -201,6 +201,19 @@ class RecordingPlanTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "measurement"):
             finalize_plan(plan, {}, 300.0)
 
+    def test_finalize_plan_compresses_slow_playable_capture_to_sim_time(self):
+        scenes = parse_scenes(ROOT / "src/scenes/mod.rs")
+        plan = build_plan(scenes, 300.0)
+        playable = next(r for r in plan if r.kind == "scene" and r.scene_index == 0)
+        playable.game_seconds = 50.0
+        measured = {str(playable.path): 362.0}
+        out = finalize_plan(plan, measured, 300.0)
+        updated = next(r for r in out if r.kind == "scene" and r.scene_index == 0)
+        self.assertEqual(updated.raw_seconds, 362.0)
+        self.assertAlmostEqual(updated.final_seconds, 53.0)
+        self.assertAlmostEqual(updated.speed, 362.0 / 53.0 * 100.0)
+        self.assertAlmostEqual(sum(r.final_seconds for r in out), 300.0, places=6)
+
     def test_build_plan_errors_when_target_too_short(self):
         scenes = parse_scenes(ROOT / "src/scenes/mod.rs")
         with self.assertRaises(ValueError):
