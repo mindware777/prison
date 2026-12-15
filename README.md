@@ -34,6 +34,22 @@ Linux는 ALSA(`libasound2`, PipeWire/PulseAudio 환경이면 그쪽으로 연결
 [docs/graphics-todo.md](docs/graphics-todo.md), 교도소 전체 NPC 시뮬레이션 구조는
 [docs/sim-architecture.md](docs/sim-architecture.md) (`prison --sim-bench`로 렌더러 없이 하루를 돌려 볼 수 있다).
 
+## 배포 빌드 (Linux)
+
+```bash
+python3 tools/package.py      # → dist/prison-<버전>-linux-x86_64.tar.gz
+```
+
+`cargo build --profile dist`(LTO·strip) → `prison --bake`로 게임이 실제로 읽는 것만
+미리 쿡해서 `data/prison.apak` 하나로 묶는다(원본 에셋·아트·도구는 안 들어간다) →
+README·CREDITS·라이선스를 붙여 압축 → 임시 폴더에 풀어 빈 홈으로 실행해 본다.
+CREDITS는 팩에 들어간 원본 파일 목록에서 만들어지며, 표기가 없는 파일이 있으면 실패한다
+(`tools/package.py`의 `CREDITS`에 추가). 굽기와 검사는 xvfb가 있으면 화면 없이 돈다.
+
+배포본은 실행 파일 옆 `data/prison.apak`만 읽고, 설정은 `~/.config/prison/`,
+언어 팩은 `~/.local/share/prison/lang/`에 둔다. 소스 체크아웃에서는 지금처럼
+`assets/`·`cooked/`·`settings.cfg`를 쓴다.
+
 ## 데모 자동 녹화
 
 ```bash

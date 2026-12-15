@@ -75,10 +75,6 @@ impl TrueType {
         })
     }
 
-    pub fn load(path: &std::path::Path) -> Result<Self, String> {
-        Self::parse(std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?)
-    }
-
     fn glyph_index(&self, c: char) -> u16 {
         let d = &self.data;
         let cp = c as u32;

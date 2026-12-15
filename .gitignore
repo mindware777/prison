@@ -22,3 +22,6 @@ __pycache__/
 /demo/
 /docs/
 /.superpowers/
+
+# Packaged builds (tools/package.py)
+/dist/

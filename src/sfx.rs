@@ -33,7 +33,7 @@ impl Sfx {
         let mut real = 0;
         let mut get = |name: &str, synth: fn() -> Vec<f32>| -> Sound {
             let path = format!("sounds/{name}.wav");
-            if let Ok(bytes) = assets.vfs.read(&path) {
+            if let Ok(bytes) = assets.read(&path) {
                 match Sound::from_wav(&bytes) {
                     Ok(s) => {
                         real += 1;

@@ -1,21 +1,50 @@
-//! Asset access for the game: one virtual file system over `assets/`,
-//! glTF models cooked on first use into `cooked/`, and tiling textures
-//! (JPEG/PNG) decoded once and cached downscaled.
+//! Asset access for the game, in one of three modes:
+//!
+//! - **development**: a virtual file system over `assets/` (the fetched
+//!   sources); glTF models are cooked on first use into `cooked/` and
+//!   textures decoded once and cached downscaled there too.
+//! - **bake** (`prison --bake out.apak`): as development, and everything the
+//!   game asks for is also written, already cooked, into a staging folder
+//!   that becomes the shipped pack.
+//! - **production**: only the shipped pack is mounted; models and textures
+//!   load pre-cooked from it (no sources, no cache, nothing written).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Instant;
 
 use atlas::asset::cook::{self, ImportSettings};
 use atlas::asset::{ModelData, image, jpeg, png};
-use atlas::core::vfs::{Vfs, fnv1a64};
+use atlas::core::vfs::{self, Vfs, fnv1a64};
 use atlas::render::{MaterialDesc, Model, Renderer, TextureId};
 use atlas::{info, warn};
 
+/// Records what the game uses, in shippable form.
+struct Bake {
+    stage: PathBuf,
+    /// Source files behind everything baked (for the credits).
+    sources: Mutex<BTreeSet<String>>,
+}
+
 pub struct Assets {
-    pub vfs: Vfs,
-    cache: PathBuf,
+    vfs: Vfs,
+    /// Development cache (`None` in production).
+    cache: Option<PathBuf>,
+    bake: Option<Bake>,
     textures: HashMap<String, TextureId>,
+}
+
+/// Name of a baked model in the pack.
+fn baked_model(path: &str, settings: &ImportSettings) -> String {
+    let key = vfs::normalize(path).unwrap_or_default();
+    format!("baked/m_{:016x}.amdl", fnv1a64(format!("{key}@{:x}", settings.fingerprint()).as_bytes()))
+}
+
+/// Name of a baked texture in the pack: u32 width, u32 height, RGBA8.
+fn baked_image(path: &str, max: u32) -> String {
+    let key = vfs::normalize(path).unwrap_or_default();
+    format!("baked/t_{:016x}.rgba", fnv1a64(format!("{key}@{max}").as_bytes()))
 }
 
 /// Props: 1K textures are plenty at cell scale and keep memory sane.
@@ -88,20 +117,66 @@ impl Assets {
         Ok(model)
     }
 
-    pub fn open(root: &Path, cache: &Path) -> Result<Self, String> {
+    /// Development: sources under `root`, cache in `cache`. With `bake`,
+    /// also stages everything used, cooked, in that folder.
+    pub fn open(root: &Path, cache: &Path, bake: Option<&Path>) -> Result<Self, String> {
         let mut vfs = Vfs::new();
         let n = vfs.mount_dir("assets", root).map_err(|e| format!("{}: {e} (run tools/fetch_assets.py and tools/fetch_fab.py)", root.display()))?;
         info!("assets: {n} files under {}", root.display());
-        Ok(Self { vfs, cache: cache.to_path_buf(), textures: HashMap::new() })
+        let bake = bake.map(|stage| Bake { stage: stage.to_path_buf(), sources: Mutex::new(BTreeSet::new()) });
+        Ok(Self { vfs, cache: Some(cache.to_path_buf()), bake, textures: HashMap::new() })
+    }
+
+    /// Production: the shipped pack only.
+    pub fn open_pack(pack: &Path) -> Result<Self, String> {
+        let mut vfs = Vfs::new();
+        let n = vfs.mount_pack("data", pack).map_err(|e| format!("{}: {e}", pack.display()))?;
+        info!("game data: {n} files in {}", pack.display());
+        Ok(Self { vfs, cache: None, bake: None, textures: HashMap::new() })
+    }
+
+    /// Writes a file into the bake stage under its virtual name.
+    fn stage(&self, name: &str, bytes: &[u8], sources: impl IntoIterator<Item = String>) {
+        let Some(b) = &self.bake else { return };
+        let file = b.stage.join(name);
+        if let Some(dir) = file.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(e) = std::fs::write(&file, bytes) {
+            warn!("bake {name}: {e}");
+        }
+        b.sources.lock().unwrap_or_else(|e| e.into_inner()).extend(sources);
+    }
+
+    /// Source files used by everything baked so far.
+    pub fn baked_sources(&self) -> Vec<String> {
+        self.bake.as_ref().map(|b| b.sources.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect()).unwrap_or_default()
+    }
+
+    /// A plain data file (sound, font), as is.
+    pub fn read(&self, path: &str) -> Result<Vec<u8>, String> {
+        let bytes = self.vfs.read(path).map_err(|e| format!("{path}: {e}"))?;
+        let name = vfs::normalize(path).unwrap_or_default();
+        self.stage(&name, &bytes, [name.clone()]);
+        Ok(bytes)
     }
 
     /// Imports (or loads the cooked copy of) a glTF model.
     pub fn model_data(&self, path: &str, max_texture: u32) -> Result<ModelData, String> {
         let settings = ImportSettings { max_texture_size: max_texture, ..Default::default() };
+        let baked = baked_model(path, &settings);
+        let Some(cache) = &self.cache else {
+            let bytes = self.vfs.read(&baked).map_err(|_| format!("{path}: not in the game data"))?;
+            return ModelData::from_bytes(&bytes).map_err(|e| format!("{path}: {e}"));
+        };
         let t = Instant::now();
-        let (data, cooked) = cook::load_vfs(&self.vfs, path, &self.cache, &settings)?;
+        let (data, cooked) = cook::load_vfs(&self.vfs, path, cache, &settings)?;
         if cooked {
             info!("cooked {path} ({:.0} ms)", t.elapsed().as_secs_f64() * 1000.0);
+        }
+        if self.bake.is_some() {
+            let sources = data.dependencies.iter().filter_map(|d| d.path.strip_prefix("vfs:").map(str::to_owned)).collect::<Vec<_>>();
+            self.stage(&baked, &data.to_bytes(), sources);
         }
         Ok(data)
     }
@@ -125,9 +200,34 @@ impl Assets {
 
     /// Decoded sRGB RGBA8 image, downscaled to `max` and cached on disk.
     pub fn image(&self, path: &str, max: u32) -> Result<(Vec<u8>, u32, u32), String> {
+        let baked = baked_image(path, max);
+        let Some(cache) = &self.cache else {
+            let bytes = self.vfs.read(&baked).map_err(|_| format!("{path}: not in the game data"))?;
+            if bytes.len() < 8 {
+                return Err(format!("{path}: corrupt baked texture"));
+            }
+            let w = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
+            let h = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+            if bytes.len() != 8 + (w as usize * h as usize * 4) {
+                return Err(format!("{path}: corrupt baked texture"));
+            }
+            return Ok((bytes[8..].to_vec(), w, h));
+        };
+        let (rgba, w, h) = self.decode_cached(path, max, cache)?;
+        if self.bake.is_some() {
+            let mut out = Vec::with_capacity(8 + rgba.len());
+            out.extend_from_slice(&w.to_le_bytes());
+            out.extend_from_slice(&h.to_le_bytes());
+            out.extend_from_slice(&rgba);
+            self.stage(&baked, &out, vfs::normalize(path));
+        }
+        Ok((rgba, w, h))
+    }
+
+    fn decode_cached(&self, path: &str, max: u32, cache: &Path) -> Result<(Vec<u8>, u32, u32), String> {
         let key = format!("{path}@{max}");
         let stamp = self.vfs.stamp(path).unwrap_or(0);
-        let file = self.cache.join(format!("tex_{:016x}.raw", fnv1a64(key.as_bytes())));
+        let file = cache.join(format!("tex_{:016x}.raw", fnv1a64(key.as_bytes())));
         if let Ok(bytes) = std::fs::read(&file)
             && bytes.len() > 16
             && u64::from_le_bytes(bytes[0..8].try_into().unwrap()) == stamp
@@ -147,7 +247,7 @@ impl Assets {
         out.extend_from_slice(&w.to_le_bytes());
         out.extend_from_slice(&h.to_le_bytes());
         out.extend_from_slice(&rgba);
-        let _ = std::fs::create_dir_all(&self.cache);
+        let _ = std::fs::create_dir_all(cache);
         if let Err(e) = std::fs::write(&file, &out) {
             warn!("texture cache {}: {e}", file.display());
         }

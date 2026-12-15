@@ -34,7 +34,8 @@ mod sim_overlay;
 mod story;
 
 use std::error::Error;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::process::ExitCode;
 
 use atlas::i18n::{tr, trf};
@@ -79,6 +80,8 @@ struct Prison {
     sim: Sim,
     sim_overlay: bool,
     story: Story,
+    /// Bake mode: the pack is written, quit on the first frame.
+    baked: bool,
 }
 
 /// The whole prison at a scene's start time (day 1).
@@ -86,15 +89,58 @@ fn sim_at(index: usize) -> Sim {
     Sim::prison(&Layout::prison(), 9, Clock::at(1, SCENES[index.min(SCENES.len() - 1)].clock))
 }
 
-fn load_font(e: &mut Engine, file: &str) -> Result<atlas::render::FontId, Box<dyn Error>> {
-    let candidates = [format!("assets/fonts/{file}"), format!("{}/.fonts/NotoSansKR.ttf", std::env::var("HOME").unwrap_or_default())];
-    for c in &candidates {
-        if let Ok(f) = font::TrueType::load(Path::new(c)) {
-            info!("font {c}");
-            return Ok(e.renderer().ui().add_font(Box::new(f)));
+/// Where the game's data comes from (decided once, in `main`).
+enum Data {
+    /// Shipped: `data/prison.apak` next to the executable.
+    Pack(PathBuf),
+    /// A source checkout: `assets/` and the `cooked/` cache in the working
+    /// directory.
+    Dev,
+    /// `--bake out.apak`: load everything once, write the shipped pack, quit.
+    Bake(PathBuf),
+}
+
+static DATA: OnceLock<Data> = OnceLock::new();
+
+/// Shipped data file, relative to the executable.
+const PACK: &str = "data/prison.apak";
+const APP_ID: &str = "prison";
+
+fn data() -> &'static Data {
+    DATA.get().expect("data source chosen in main")
+}
+
+fn open_assets() -> Result<Assets, String> {
+    match data() {
+        Data::Pack(p) => Assets::open_pack(p),
+        Data::Dev => Assets::open(Path::new("assets"), Path::new("cooked"), None),
+        Data::Bake(out) => {
+            let stage = out.with_extension("stage");
+            let _ = std::fs::remove_dir_all(&stage);
+            Assets::open(Path::new("assets"), Path::new("cooked"), Some(&stage))
         }
     }
-    Err(format!("font {file} not found (run tools/make_fonts.py)").into())
+}
+
+/// Writes the staged files into the pack, and next to it the list of
+/// source files they came from (for the credits).
+fn finish_bake(assets: &Assets, out: &Path) -> Result<(), String> {
+    let stage = out.with_extension("stage");
+    if let Some(dir) = out.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let stats = atlas::core::vfs::write_pack(&stage, out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let sources = out.with_extension("sources.txt");
+    std::fs::write(&sources, assets.baked_sources().join("\n") + "\n").map_err(|e| format!("{}: {e}", sources.display()))?;
+    let _ = std::fs::remove_dir_all(&stage);
+    info!("baked {} files ({:.1} MiB) into {}", stats.files, stats.bytes as f64 / 1048576.0, out.display());
+    Ok(())
+}
+
+fn load_font(e: &mut Engine, assets: &Assets, file: &str) -> Result<atlas::render::FontId, Box<dyn Error>> {
+    let bytes = assets.read(&format!("fonts/{file}")).map_err(|err| format!("{err} (run tools/make_fonts.py)"))?;
+    let f = font::TrueType::parse(bytes).map_err(|err| format!("fonts/{file}: {err}"))?;
+    Ok(e.renderer().ui().add_font(Box::new(f)))
 }
 
 fn env_flag(name: &str) -> bool {
@@ -111,8 +157,12 @@ const PAUSE_QUIT: usize = 3;
 
 impl Game for Prison {
     fn init(e: &mut Engine) -> Result<Self, Box<dyn Error>> {
-        let fonts = Fonts { regular: load_font(e, "NotoSansKR-Regular.ttf")?, medium: load_font(e, "NotoSansKR-Medium.ttf")?, bold: load_font(e, "NotoSansKR-Bold.ttf")? };
-        let mut assets = Assets::open(Path::new("assets"), Path::new("cooked"))?;
+        let mut assets = open_assets()?;
+        let fonts = Fonts {
+            regular: load_font(e, &assets, "NotoSansKR-Regular.ttf")?,
+            medium: load_font(e, &assets, "NotoSansKR-Medium.ttf")?,
+            bold: load_font(e, &assets, "NotoSansKR-Bold.ttf")?,
+        };
         let r = e.renderer();
         let lib = Library::load(r, &assets)?;
         let mut rigs = Vec::new();
@@ -137,7 +187,13 @@ impl Game for Prison {
             sim: sim_at(0),
             sim_overlay: env_flag("PRISON_SIM"),
             story: Story::default(),
+            baked: false,
         };
+        if let Data::Bake(out) = data() {
+            finish_bake(&assets, out)?;
+            game.baked = true;
+            return Ok(game);
+        }
         if let Some(i) = start {
             game.go(e, i);
         }
@@ -145,6 +201,10 @@ impl Game for Prison {
     }
 
     fn update(&mut self, e: &mut Engine, dt: f32) {
+        if self.baked {
+            e.quit();
+            return;
+        }
         // Debug: PRISON_TIMESCALE speeds the clock up (slow software GPUs
         // hit the engine's 0.1 s step clamp and fall behind real time).
         let dt = dt * std::env::var("PRISON_TIMESCALE").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0);
@@ -462,5 +522,24 @@ fn main() -> ExitCode {
         sim::bench::run(&args[1..]);
         return ExitCode::SUCCESS;
     }
-    atlas::run::<Prison>(&AppDesc { title: "EVERWORLD: PRISON", id: "prison", settings_path: Path::new("settings.cfg"), base_language: Some(include_str!("../lang/en.lang")) })
+    let shipped = atlas::core::paths::exe_dir().map(|d| d.join(PACK)).filter(|p| p.is_file());
+    let data = match (args.first().map(String::as_str), shipped) {
+        (Some("--bake"), _) => match args.get(1) {
+            Some(out) => Data::Bake(std::path::absolute(out).unwrap_or_else(|_| PathBuf::from(out))),
+            None => {
+                eprintln!("usage: prison --bake <out.apak>");
+                return ExitCode::FAILURE;
+            }
+        },
+        (_, Some(pack)) => Data::Pack(pack),
+        _ => Data::Dev,
+    };
+    // Shipped builds keep settings in the user's config folder (the install
+    // folder may be read-only); a source checkout keeps its own.
+    let settings = match &data {
+        Data::Pack(_) => atlas::core::paths::user_config_dir(APP_ID).map_or_else(|| PathBuf::from("settings.cfg"), |d| d.join("settings.cfg")),
+        _ => PathBuf::from("settings.cfg"),
+    };
+    let _ = DATA.set(data);
+    atlas::run::<Prison>(&AppDesc { title: "EVERWORLD: PRISON", id: APP_ID, settings_path: &settings, base_language: Some(include_str!("../lang/en.lang")) })
 }
