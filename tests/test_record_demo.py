@@ -1,11 +1,24 @@
+import subprocess
 import sys
+import threading
+import time
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from tools.record_demo import Scene, allocate_card_seconds, parse_scenes  # noqa: E402
+from tools.record_demo import (  # noqa: E402
+    CaptureConfig,
+    Scene,
+    allocate_card_seconds,
+    ffmpeg_capture_cmd,
+    game_env,
+    parse_scenes,
+    pick_display,
+    temporary_settings,
+    wait_for_log_marker,
+)
 
 
 class SceneParsingTests(unittest.TestCase):
@@ -39,6 +52,116 @@ class SceneParsingTests(unittest.TestCase):
     def test_allocate_card_seconds_rejects_zero_cards(self):
         with self.assertRaises(ValueError):
             allocate_card_seconds(300.0, 80.0, 0)
+
+
+class CaptureHelperTests(unittest.TestCase):
+    def test_game_env_sets_scene_auto_trace_timescale(self):
+        env = game_env(0, auto=True, trace=True, timescale=1.5)
+        self.assertEqual(env["PRISON_SCENE"], "0")
+        self.assertEqual(env["PRISON_AUTO"], "1")
+        self.assertEqual(env["PRISON_TRACE"], "1")
+        self.assertEqual(env["PRISON_TIMESCALE"], "1.5")
+        env2 = game_env(None, auto=False, trace=False, timescale=1.0)
+        self.assertNotIn("PRISON_SCENE", env2)
+        self.assertNotIn("PRISON_AUTO", env2)
+        self.assertNotIn("PRISON_TRACE", env2)
+        self.assertIn("PATH", env2)
+
+    def test_temporary_settings_restores_existing_file(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            cfg = root / "settings.cfg"
+            original = "render_width = 1280\nvsync = on\n"
+            cfg.write_text(original, encoding="utf-8")
+            with temporary_settings(root, 1920, 1080):
+                text = cfg.read_text(encoding="utf-8")
+                self.assertIn("render_width = 1920", text)
+                self.assertIn("render_height = 1080", text)
+                self.assertIn("gpu_validation = off", text)
+                self.assertIn("vsync = off", text)
+            self.assertEqual(cfg.read_text(encoding="utf-8"), original)
+
+    def test_temporary_settings_restores_after_exception_and_removes_new_file(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            cfg = root / "settings.cfg"
+            with self.assertRaises(RuntimeError):
+                with temporary_settings(root, 1920, 1080):
+                    self.assertTrue(cfg.exists())
+                    raise RuntimeError("boom")
+            self.assertFalse(cfg.exists())
+
+    def test_ffmpeg_capture_cmd_contains_x11grab_and_audio_optional(self):
+        cmd = ffmpeg_capture_cmd(
+            ":97", Path("a.mp4"), CaptureConfig(width=1280, height=720, fps=24), duration=5
+        )
+        self.assertIn("x11grab", cmd)
+        self.assertIn(":97.0", cmd)
+        self.assertIn("1280x720", cmd)
+        self.assertIn("-t", cmd)
+        self.assertEqual(cmd[cmd.index("-t") + 1], "5")
+        self.assertIn("24", cmd)
+        self.assertNotIn("pulse", cmd)
+
+        audio_cfg = CaptureConfig(audio_device="default.monitor")
+        audio_cmd = ffmpeg_capture_cmd(":97", Path("b.mp4"), audio_cfg, None)
+        self.assertIn("pulse", audio_cmd)
+        self.assertIn("default.monitor", audio_cmd)
+
+    def test_wait_for_log_marker_detects_phase_done(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "game.log"
+            log.write_text("t=1.0 phase=Explore\n", encoding="utf-8")
+            proc = subprocess.Popen(["sleep", "2"])
+
+            def writer():
+                time.sleep(0.15)
+                with log.open("a", encoding="utf-8") as f:
+                    f.write("t=2.0 phase=Done\n")
+
+            thread = threading.Thread(target=writer)
+            thread.start()
+            try:
+                wait_for_log_marker(log, "phase=Done", proc, timeout=2.0)
+            finally:
+                thread.join()
+                proc.terminate()
+                proc.wait()
+
+    def test_wait_for_log_marker_raises_when_process_exits_without_marker(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "game.log"
+            log.write_text("t=1.0 phase=Explore\n", encoding="utf-8")
+            proc = subprocess.Popen(["true"])
+            proc.wait()
+            with self.assertRaisesRegex(RuntimeError, "game.log"):
+                wait_for_log_marker(log, "phase=Done", proc, timeout=1.0)
+
+    def test_wait_for_log_marker_raises_on_timeout(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "game.log"
+            log.write_text("t=1.0 phase=Explore\n", encoding="utf-8")
+            proc = subprocess.Popen(["sleep", "2"])
+            try:
+                with self.assertRaisesRegex(RuntimeError, "timeout"):
+                    wait_for_log_marker(log, "phase=Done", proc, timeout=0.15)
+            finally:
+                proc.terminate()
+                proc.wait()
+
+    def test_pick_display_skips_existing(self):
+        self.assertEqual(pick_display({":90", ":91"}), ":92")
+        self.assertRegex(pick_display(set()), r"^:\d+$")
 
 
 if __name__ == "__main__":
