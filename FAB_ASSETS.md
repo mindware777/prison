@@ -9,9 +9,15 @@
 - 목록 확인: `python3 tools/fetch_fab.py --list`
 - 카테고리만 받기: `python3 tools/fetch_fab.py --only cell,laundry`
 - 메타데이터: 각 에셋 폴더의 `_fab.json` (제목·판매자·라이선스·원본 URL·포맷·크기)
+- Unity 패키지(`.unitypackage`)는 자동으로 풀어서 FBX·텍스처를 꺼낸다
 - ATLAS 적합성 점검: `python3 tools/fab_report.py --problems`
   (비PNG 텍스처, Draco/meshopt, 스킨, 모프타깃, sparse accessor를 표시)
 - 기존에 받은 GLB만 변환: `python3 tools/glb_png.py --in-place assets/fab/<key>`
+- FBX→GLB: `python3 tools/fbx_to_glb.py` (바이너리 FBX, Blender). ASCII FBX는
+  Assimp로 `glb2` 내보내기 후 `tools/gltf_bake_meshes.py` → `tools/gltf_scale.py`
+  → Blender 순서로 처리한다(Free Nomad 예시는 [docs/character-pipeline.md](docs/character-pipeline.md))
+- GLB 후처리 도구: `tools/gltf_bake_meshes.py`(메시 노드 변환 베이크),
+  `tools/gltf_scale.py`(균일 스케일), `tools/gltf_detach_skinned.py`(스킨드 메시를 씬 루트로)
 
 > Fab의 공개 `download-info` API는 무료 리스팅에 한해 로그인 없이 짧은 수명의
 > 서명 URL을 발급한다. 스크립트는 이 URL을 매번 새로 받아 내려받는다.
@@ -123,6 +129,7 @@ CC BY 에셋의 표기는 [THIRD_PARTY_ASSETS.md](THIRD_PARTY_ASSETS.md)에 기�
 
 | 에셋 | 판매자 | 라이선스 | 포맷 | 크기 | 상태 | 용도 |
 |---|---|---|---|---|---|---|
+| **Free Nomad** | Paul N | A (CC BY 4.0) | Unity 패키지 → **GLB 변환 완료** | 76.6 MB → GLB 75.5 MB | **준비 완료 · 쿡 성공** | 20,922 tris, 51본 바이폴드 리그, 1.68m A-포즈, `Take 001` 32프레임, 4K PBR(Albedo/Normal/ORM)+1K hair. 실사형 스캐빈저, **수감자 테스트 타깃**. `Scavenger.glb`, `.amdl` 69 MB |
 | **Survival Character** | Arberry | B (Fab Standard) | FBX + 텍스처 | 9.4 MB + 609 MB | FBX만 다운로드 | 남성, 모듈 의상, Epic Skeleton 5.1, 8K 텍스처. **ATLAS 스킨 미지원으로 보류** |
 | Mall Cop — Animated | Tony Flanagan | A (CC BY 4.0) | GLB | 15.8 MB | 자동 다운로드 | 애니메이션 내장. 스킨 지원 후 테스트 |
 | Zombie Number 6 — Animated | Tony Flanagan | A (CC BY 4.0) | GLB | 78.5 MB | 자동 다운로드 | 애니메이션 내장. 스킨 지원 후 테스트 |
@@ -130,10 +137,16 @@ CC BY 에셋의 표기는 [THIRD_PARTY_ASSETS.md](THIRD_PARTY_ASSETS.md)에 기�
 | VitruvianGodot (기존) | ibrews | A (CC0) | Godot 프로젝트 | - | 보유 | 포토리얼 휴먼, FACS. GLB 변환 + 스킨 지원 필요 |
 | Mixamo (추후) | Adobe | B (무료, 재배포 금지) | FBX | - | 보류 | 걷기/뛰기/전투 클립 보충 |
 
-- **GTA6급 수감자 캐릭터는 무료로 없다.** 현재 선택지는 (1) Survival Character를
-  Blender에서 수감복으로 리텍스처, (2) VitruvianGodot + Mixamo, (3) 외주/에셋 구매다.
+- **GTA6급 수감자 캐릭터는 무료로 없다.** 현재 선택지는 (1) Free Nomad(CC BY,
+  GTA5급)를 수감복으로 리텍스처, (2) VitruvianGodot + Mixamo, (3) MetaHuman
+  (무료지만 CC0가 아니고 UE EULA 적용, `metahuman` 포맷), (4) 외주/에셋 구매다.
+- Fab 무료 리스팅 975개를 조사한 결과 **CC0 캐릭터는 0개**였다. 전부 CC BY 4.0이거나
+  Fab Standard다.
+- MetaHuman(Fab의 Editable Metahuman – Hannah 등)은 GTA6급 얼굴이지만 Fab Standard
+  이고 UE 전용 포맷이라 ATLAS에 바로 넣을 수 없다. UE/Maya에서 FBX로 내보내는
+  파이프라인이 필요하다.
 - ATLAS의 glTF 임포터가 **스킨·모프타깃을 아직 읽지 않는다**. 따라서 캐릭터는
-  엔진 쪽 스키닝支持이 들어오기 전까지는 정적 바인드 포즈로만 보인다.
+  엔진 쪽 스키닝 지원이 들어오기 전까지는 정적 바인드 포즈로만 보인다.
 
 ### 8. 애니메이션 (animations)
 
@@ -152,12 +165,14 @@ CC BY 에셋의 표기는 [THIRD_PARTY_ASSETS.md](THIRD_PARTY_ASSETS.md)에 기�
 
 | 에셋 | 판매자 | 라이선스 | 포맷 | 크기 | 상태 | 용도 |
 |---|---|---|---|---|---|---|
-| **Tokyo Takeshiba PLATEAU Game-Ready Sample v2** | Authentic Japan 3D Assets | A (CC BY 4.0, AI 보조) | FBX + BLEND | 227.9 MB | 자동 다운로드 | 600m × 600m 도쿄 블록, 6개 빌딩, 도로/배수/보도, LOD 0/1/2. **FBX→GLB 변환 필요** |
+| **Tokyo Takeshiba PLATEAU Game-Ready Sample v2** | Authentic Japan 3D Assets | A (CC BY 4.0, AI 보조) | BLEND + FBX + **GLB** | 227.9 MB (GLB 465 MB) | 자동 다운로드 | 600m × 600m 도쿄 블록, 6개 빌딩, 도로/배수/보도, LOD 0/1/2. **GLB 포함, 텍스처 3.61 GB로 쿡 보류** |
 | FREE Testing Chamber | Larissa Sgobbo | A (CC BY 4.0) | GLB (converted) | 0.1 MB | 자동 다운로드 | 렌더러 검증용. 바닥/유리/텍스처 없음 |
 
-- Tokyo는 ATLAS에 바로 넣을 수 없다(FBX만 제공). Blender에서 GLB로 변환한 뒤
-  쿡한다. 도시 전체를 한 번에 넣기보다 **감옥 블록 → 운동장 → 도시 블록** 순서로
-  확장한다.
+- Tokyo 패키지에는 465 MB GLB가 들어 있어 FBX 변환은 필요 없다. 텍스처 140장이
+  전부 PNG지만 **8K 4장 포함 원본 RGBA만 3.61 GB**라 `.amdl`로 쿡하면 약 3.7 GB가
+  된다. 지금은 쿡하지 않고, BC7/KTX2 압축·텍스처 다운스케일/LOD 스트리밍을 먼저
+  구현한 뒤 **감옥 블록 → 운동장 → 도시 블록** 순서로 확장한다. `EXT_texture_webp`가
+  선언돼 있지만 실제 이미지는 전부 PNG다.
 
 ## ATLAS 임포트 현황
 
@@ -178,30 +193,45 @@ CC BY 에셋의 표기는 [THIRD_PARTY_ASSETS.md](THIRD_PARTY_ASSETS.md)에 기�
 톤매핑 수준이다. GTA6급 비주얼은 엔진 쪽에서 PBR/IBL/그림자/GI/포스트프로세스가
 추가로 필요하다.
 
+### 텍스처 포맷: PNG만, 런타임 디코딩 없음
+
+- 게임 런타임은 PNG/JPEG를 읽지 않는다. `atlas-cook`이 소스 텍스처를 **RGBA8 raw**로
+  풀어 `.amdl`에 저장하고, 렌더러는 그 raw를 GPU에 올린다(`create_texture`).
+- 즉 PNG/JPEG는 **쿡 입력 포맷**일 뿐이다. JPEG 디코더가 없어도 게임에는 지장이 없고,
+  소스만 PNG로 통일하면 된다.
+- Fab GLB는 JPEG 베이스컬러가 흔하다(샘플러 15개 중 14개). `tools/glb_png.py`로
+  PNG로 바꾼 뒤 쿡한다. 무손실 재인코딩이라 추가 화질 손실은 없다.
+- 대가: GLB가 조금 커진다(예: 벙크 4.65MB → 5.28MB, +14%).
+- 진짜 비용은 따로 있다. `.amdl`은 텍스처를 압축하지 않아 2K 텍스처 1장이 16MB가
+  된다(벙크 5.3MB GLB → 17.1MB `.amdl`). 출시 전에 BC7/KTX2 같은 GPU 압축이
+  필요하며, 이는 JPEG 지원과 무관한 문제다.
+
 ### 검증 결과 (2026-12-15)
 
-다운로드된 GLB 71개를 `atlas-cook`으로 1차 쿠킹한 결과:
+다운로드된 Fab 에셋 19개(폴더 기준) 중 GLB가 있는 18개·**GLB 84개**를 점검한 결과:
 
-- **56개 성공 / 15개 실패**
-- 실패 15개는 전부 **베이스컬러가 JPEG**이라 ATLAS의 PNG 전용 디코더에서 막힌 것
-  (Free Prison Cell Sampler 14개 + Police Station 1개).
-- `tools/glb_png.py`로 GLB 내부 이미지를 PNG로 재작성한 뒤:
-  - Free Prison Cell Sampler: **15/15 성공**
-  - Police Station: **1/1 성공**
-- 샘플 쿡 결과: `SM_PJ_Records_EvidenceBagKraft_clean` — 5,560 정점, 1,892 삼각형,
-  1024×1024 베이스컬러 텍스처.
+- **쿡 83개 성공 / 0개 실패** (Tokyo Takeshiba 1개는 쿡 보류 — 위 참고)
+- 초기에는 JPEG 베이스컬러 15개(Free Prison Cell Sampler 14 + Police Station 1)가
+  실패했으나 `tools/glb_png.py`로 PNG 재작성 후 전부 성공했다.
+- `tools/fab_report.py`가 경고한 5개:
+  - 스킨 4개(Free Nomad, Mall Cop, Ninja 6, Zombie 6) — GLB에는 스킨·애니메이션이
+    정상 저장돼 있고 ATLAS가 아직 스킨을 무시한다는 표시. 쿡은 성공(바인드 포즈).
+  - Tokyo 1개 — 실제 이미지는 PNG지만 `EXT_texture_webp` 확장이 선언돼 있음.
+- Free Nomad: 11,817v / 20,922t / 4 meshes / 스킨 51본 / `Take 001` 165채널,
+  `.amdl` 69 MB (0.83초). 바인드 포즈 높이 1.68m.
+- Tokyo 제외 전체 재쿡: `cooked 83, failed 0` (앞선 82개 + Free Nomad 1개).
 
 ```bash
-# 1차 쿡 (ATLAS 저장소에서)
-cargo run -p atlas-cook --release -- \
-  /home/kwang/Documents/git-repos/prison/assets/fab \
-  /tmp/opencode/cooked_prison
-
 # JPEG → PNG 변환 후 재쿡
 python3 tools/glb_png.py --in-place assets/fab/free_prison_cell_sampler
 cargo run -p atlas-cook --release -- \
   assets/fab/free_prison_cell_sampler /tmp/opencode/cooked_sampler
 # cooked 15, failed 0
+
+# Free Nomad (캐릭터 테스트 타깃)
+cargo run -p atlas-cook --release -- \
+  assets/fab/free_nomad /tmp/opencode/cooked_final/free_nomad
+# cooked 1, failed 0
 ```
 
 ### 쿡 방법
@@ -216,8 +246,8 @@ cargo run -p atlas-cook --release -- \
 cargo run -p atlas-cook --release -- --info /tmp/opencode/cooked_prison/....amdl
 ```
 
-GLB 소스는 `cooked/....amdl`로 변환된다. FBX는 임포터가 없으므로 Blender에서
-GLB로 내보낸 뒤 같은 과정을 거친다.
+GLB 소스는 `cooked/....amdl`로 변환된다. FBX는 바이너리면 `tools/fbx_to_glb.py`로,
+ASCII면 Assimp로 GLB를 만든 뒤 후처리 도구를 거쳐 같은 과정을 밟는다.
 
 ## 권장 버티컬 슬라이스 순서
 
@@ -227,7 +257,8 @@ GLB로 내보낸 뒤 같은 과정을 거친다.
 4. **운동장**: Poly Haven 철망 + ambientCG 자갈/콘크리트 + 경비등
 5. **경비실**: Police Station / Police Offices + CCTV
 6. **도시**: Tokyo Takeshiba FBX → GLB 변환 후 확장
-7. **캐릭터**: ATLAS 스킨 임포트 구현 후 Survival Character / Mixamo
+7. **캐릭터**: ATLAS 스킨 임포트 구현 후 Free Nomad(`Take 001`) → 수감복 리텍스처,
+   이후 Mixamo/추가 애니메이션
 
 ## 라이선스 주의
 
@@ -255,6 +286,7 @@ GLB로 내보낸 뒤 같은 과정을 거친다.
 - Laundry — <https://www.fab.com/listings/fa515cdd-9f75-443c-8e79-d90cbc433568>
 - Washing Machine — <https://www.fab.com/listings/804dff83-39c8-4511-ad2b-248ced2a3be6>
 - Wash Basin — <https://www.fab.com/listings/c151750e-dfb3-4065-b615-8416efefeabf>
+- Free Nomad — <https://www.fab.com/listings/a0074d85-ecdc-4459-b8dc-d4cc8eae179f>
 - Survival Character — <https://www.fab.com/listings/11d20d01-b764-4936-8163-cb20d05c369e>
 - Mall Cop — <https://www.fab.com/listings/c83c5052-990e-4ceb-a1e9-93dfc15f4ae6>
 - Zombie Number 6 — <https://www.fab.com/listings/e651e65f-3b10-4e0c-b363-b1e72c6204f8>

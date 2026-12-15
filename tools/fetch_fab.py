@@ -25,6 +25,7 @@ import json
 import os
 import subprocess
 import sys
+import tarfile
 import urllib.error
 import urllib.request
 import zipfile
@@ -131,6 +132,12 @@ MANIFEST: dict[str, dict] = {
         "note": "Title says CC0, Fab license field says CC-BY; treat as CC BY 4.0",
     },
     # --- characters / animation test ------------------------------------
+    "free_nomad": {
+        "uid": "a0074d85-ecdc-4459-b8dc-d4cc8eae179f",
+        "formats": ["unity"],
+        "category": "characters",
+        "note": "Realistic scavenger, 20,922 tris, 4K PBR, UE5 Manny rig; Unity package only (FBX+textures); CC BY 4.0",
+    },
     "mall_cop_animated": {
         "uid": "c83c5052-990e-4ceb-a1e9-93dfc15f4ae6",
         "formats": ["converted-files", "glb"],
@@ -210,6 +217,14 @@ def resolve(entry: dict) -> tuple[dict, str | None, list[dict]]:
 
 def download_parts(entry: dict, code: str, file: dict, out: Path) -> list[Path]:
     uid = entry["uid"]
+    # A previous run may have finished the bytes but failed before writing
+    # metadata (a single .glb is not a zip). Reuse it when the size matches.
+    single = out / (file.get("name") or f"{code}.zip")
+    expected = file.get("size") or 0
+    if expected and single.is_file() and single.stat().st_size == expected:
+        print(f"  reuse {single.name} ({expected / 1e6:.1f} MB)")
+        return [single]
+
     info = api_json(
         f"/listings/{uid}/asset-formats/{code}/files/{file['uid']}/download-info"
     )
@@ -247,6 +262,40 @@ def safe_extract(archive: Path, out: Path) -> None:
         zf.extractall(out)
 
 
+def extract_unitypackage(archive: Path, out: Path) -> None:
+    """Reconstruct the asset tree from a .unitypackage (gzipped tar).
+
+    Each GUID directory holds ``pathname`` (the target path) and ``asset``
+    (the payload); ``preview.png`` and ``asset.meta`` are skipped.
+    """
+    root = out.resolve()
+    paths: dict[str, str] = {}
+    payloads: dict[str, bytes] = {}
+    with tarfile.open(archive, "r:gz") as tf:
+        for member in tf.getmembers():
+            if not member.isfile():
+                continue
+            guid, _, leaf = member.name.partition("/")
+            handle = tf.extractfile(member)
+            if handle is None:
+                continue
+            if leaf == "pathname":
+                paths[guid] = handle.read().decode("utf-8", "replace").strip()
+            elif leaf == "asset":
+                payloads[guid] = handle.read()
+    for guid, data in payloads.items():
+        rel = paths.get(guid)
+        if not rel:
+            continue
+        if rel.startswith("Assets/"):
+            rel = rel[len("Assets/") :]
+        target = (out / rel).resolve()
+        if not (target == root or str(target).startswith(str(root) + os.sep)):
+            raise RuntimeError(f"unsafe path in {archive.name}: {rel}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+
+
 def fetch(key: str, entry: dict, force: bool, keep_zip: bool, png: bool) -> bool:
     out = DEST / key
     record = out / "_fab.json"
@@ -274,6 +323,10 @@ def fetch(key: str, entry: dict, force: bool, keep_zip: bool, png: bool) -> bool
     for archive in archives:
         if zipfile.is_zipfile(archive):
             safe_extract(archive, out)
+            if not keep_zip:
+                archive.unlink()
+        elif archive.suffix == ".unitypackage":
+            extract_unitypackage(archive, out)
             if not keep_zip:
                 archive.unlink()
         # A single .glb/.fbx stays as-is; no extraction needed.

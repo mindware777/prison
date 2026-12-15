@@ -42,7 +42,7 @@
 | 복도 난간/통로 | ambientCG `MetalWalkway013` |
 | 낙서 | ambientCG `GraffitiSet001` |
 | 하늘/환경광 | polyhaven `courtyard_4k.hdr` |
-| 인물 | VitruvianGodot (Mixamo 스켈레톤) |
+| 인물 | Fab **Free Nomad** (CC BY 4.0, 1.68m, 51본, GLB 준비 완료) / 대안 VitruvianGodot |
 | 동작 | KinemIQ (UE 스켈레톤 → 리타게팅) |
 
 Fab 에셋의 실제 파일은 `assets/fab/`에 있고, 카테고리·라이선스는

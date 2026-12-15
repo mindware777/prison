@@ -153,6 +153,9 @@ def atlas_issues(info: GlbInfo) -> list[str]:
 def scan(only: str | None) -> tuple[dict[str, list[GlbInfo]], list[str]]:
     assets: dict[str, list[GlbInfo]] = {}
     for glb in sorted(FAB.rglob("*.glb")):
+        # macOS resource forks (`._name.glb`) are AppleDouble files, not GLB.
+        if glb.name.startswith("._"):
+            continue
         rel = glb.relative_to(FAB)
         key = rel.parts[0]
         if only and only.lower() not in key.lower():

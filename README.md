@@ -11,7 +11,11 @@
 에셋은 `assets/`에 있으며 Git에 커밋하지 않는다 (용량 + 라이선스).
 출처·라이선스·수동 다운로드 목록은 [ASSETS.md](ASSETS.md),
 Fab 카테고리 라이브러리는 [FAB_ASSETS.md](FAB_ASSETS.md),
-CC BY 표기는 [THIRD_PARTY_ASSETS.md](THIRD_PARTY_ASSETS.md) 참고.
+CC BY 표기는 [THIRD_PARTY_ASSETS.md](THIRD_PARTY_ASSETS.md),
+캐릭터 변환·스킨 계획은 [docs/character-pipeline.md](docs/character-pipeline.md) 참고.
+
+- 캐릭터 테스트 타깃: Free Nomad `assets/fab/free_nomad/Scavenger.glb`
+  (CC BY 4.0, 1.68m, 51본, `Take 001`, 4K PBR — 스킨 지원 후 사용)
 
 ```bash
 python3 tools/fetch_assets.py          # CC0 에셋 전체 다운로드 (약 2 GB)
@@ -30,7 +34,7 @@ python3 tools/fetch_fab.py --png       # + ATLAS용 PNG 텍스처 변환
 - 네이티브 glTF/GLB 임포터: `atlas-asset/src/gltf.rs`
 - 지원: 메시, base color 텍스처, 노드 TRS 애니메이션
 - 미지원: 스킨/모프타깃, normal/roughness/metallic 텍스처, FBX
-- FBX는 Blender에서 GLB로 변환 후 사용
+- FBX는 바이너리면 `tools/fbx_to_glb.py`(Blender), ASCII면 Assimp + 후처리 도구로 GLB 변환
 - ATLAS의 PNG 전용 디코더 때문에 JPEG 베이스컬러는 `tools/glb_png.py`로 변환
 
 ## 다음 단계
@@ -38,6 +42,6 @@ python3 tools/fetch_fab.py --png       # + ATLAS용 PNG 텍스처 변환
 1. **감방 1칸 버티컬 슬라이스**: Free Prison Cell Sampler → `atlas-cook` → 씬 배치
 2. 복도/블록: PSX Cell Block + Abandoned Prison 프롭
 3. 식당/세탁실/운동장/경비실 확장
-4. Tokyo Takeshiba FBX → GLB 변환 후 도시 확장
-5. ATLAS 스킨/모프타깃 임포터 구현 → 캐릭터/애니메이션
+4. Tokyo Takeshiba GLB(465 MB, 텍스처 압축 후) 도시 확장
+5. ATLAS 스킨 임포터 + `.amdl` v2 → Free Nomad(`Take 001`)로 애니메이션 검증
 6. Lore 도입 후 `assets/` 마이그레이션

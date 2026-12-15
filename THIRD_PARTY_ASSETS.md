@@ -23,6 +23,7 @@
 | Laundry | Elbolillo | <https://www.fab.com/listings/fa515cdd-9f75-443c-8e79-d90cbc433568> | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | 없음 |
 | Washing Machine | Gerardo Justel | <https://www.fab.com/listings/804dff83-39c8-4511-ad2b-248ced2a3be6> | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | 없음 |
 | Wash Basin | plaggy | <https://www.fab.com/listings/c151750e-dfb3-4065-b615-8416efefeabf> | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)* | 없음 |
+| Free Nomad | Paul N | <https://www.fab.com/listings/a0074d85-ecdc-4459-b8dc-d4cc8eae179f> | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | Unity 패키지에서 FBX·텍스처 추출, ASCII FBX→GLB, cm→m 스케일, 텍스처 PNG·ORM 재패킹, 재질 재구성 |
 | Mall Cop — Animated | Tony Flanagan | <https://www.fab.com/listings/c83c5052-990e-4ceb-a1e9-93dfc15f4ae6> | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | 없음 |
 | Zombie Number 6 — Animated | Tony Flanagan | <https://www.fab.com/listings/e651e65f-3b10-4e0c-b363-b1e72c6204f8> | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | 없음 |
 | Ninja Number 6 — Animated | Tony Flanagan | <https://www.fab.com/listings/0241f17c-5b2c-4163-8467-14cb0ba5ee41> | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | 없음 |
@@ -31,6 +32,12 @@
 
 \* Wash Basin은 Fab 라이선스 필드가 CC-BY이고, 제목·설명은 CC0 1.0이라고 적고 있다.
 보수적으로 CC BY 4.0 표기를 유지한다.
+
+**Tokyo Takeshiba 원출처 표기** — 원본은 「東京都サンプルデータ（竹芝モデル）（2023年度）」
+Project PLATEAU(国土交通省)이며, Authentic Japan 3D Assets가 지형 크롭·좌표 변환·LOD
+정리·GLB 변환을 수행한 2차 저작물이다. 게임 크레딧에는 위 표의 가공자와 함께 원출처를
+표기하고, "원저작자가 이 2차 저작물을 승인·보증하지 않는다"는 문구를 유지한다.
+전문은 `assets/fab/tokyo_takeshiba/v2_0_package/ATTRIBUTION.txt`에 있다.
 
 ## Fab Standard License (표기 의무 없음, 재배포 금지)
 
