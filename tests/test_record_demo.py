@@ -275,6 +275,15 @@ class FilmCraftAssemblyTests(unittest.TestCase):
 
 
 class CliTests(unittest.TestCase):
+    def test_cli_defaults_to_low_quality_draft(self):
+        from tools.record_demo import build_arg_parser
+
+        args = build_arg_parser().parse_args([])
+        self.assertEqual(args.width, 640)
+        self.assertEqual(args.height, 360)
+        self.assertEqual(args.fps, 15)
+        self.assertEqual(args.bitrate_kbps, 900)
+
     def test_cli_rejects_short_target_before_recording(self):
         proc = subprocess.run(
             [

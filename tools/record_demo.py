@@ -747,7 +747,15 @@ def assemble_with_filmcraft(
     return project, commands_path
 
 
-def export_movie(project: Path, output: Path, log_path: Path) -> None:
+def export_movie(
+    project: Path,
+    output: Path,
+    log_path: Path,
+    width: int = 640,
+    height: int = 360,
+    fps: int = 15,
+    bitrate_kbps: int = 900,
+) -> None:
     output = Path(output)
     output.unlink(missing_ok=True)
     command = {
@@ -755,10 +763,10 @@ def export_movie(project: Path, output: Path, log_path: Path) -> None:
         "params": {
             "path": str(output.resolve()),
             "format": "h264",
-            "width": 1920,
-            "height": 1080,
-            "fps": 30,
-            "bitrateKbps": 12000,
+            "width": width,
+            "height": height,
+            "fps": fps,
+            "bitrateKbps": bitrate_kbps,
             "bitrateMode": "vbr1Pass",
             "hardwareEncoding": "off",
             "audio": True,
@@ -773,7 +781,12 @@ def export_movie(project: Path, output: Path, log_path: Path) -> None:
 
 
 def verify_export(
-    output: Path, expected_seconds: float, output_dir: Path
+    output: Path,
+    expected_seconds: float,
+    output_dir: Path,
+    width: int = 640,
+    height: int = 360,
+    fps: int = 15,
 ) -> dict:
     output = Path(output)
     output_dir = Path(output_dir)
@@ -809,7 +822,7 @@ def verify_export(
         "fps": round(fps, 3),
         "codec": video.get("codec_name"),
     }
-    errors = check_metadata(meta, expected_seconds)
+    errors = check_metadata(meta, expected_seconds, width=width, height=height, fps=fps)
     review_dir = output_dir / "review"
     review_dir.mkdir(parents=True, exist_ok=True)
     frames: list[str] = []
@@ -951,9 +964,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--record-only", action="store_true")
     parser.add_argument("--assemble-only", action="store_true")
     parser.add_argument("--binary", type=Path, default=None)
-    parser.add_argument("--width", type=int, default=1920)
-    parser.add_argument("--height", type=int, default=1080)
-    parser.add_argument("--fps", type=int, default=30)
+    parser.add_argument("--width", type=int, default=640)
+    parser.add_argument("--height", type=int, default=360)
+    parser.add_argument("--fps", type=int, default=15)
+    parser.add_argument("--bitrate-kbps", type=int, default=900)
     parser.add_argument("--timescale", type=float, default=1.0)
     parser.add_argument("--audio", action="store_true")
     parser.add_argument("--build", action="store_true")
@@ -1038,10 +1052,15 @@ def main(argv: list[str] | None = None) -> int:
             log_path,
         )
         output = output_dir / "everworld-prison-demo.mp4"
-        print("[export] rendering H.264 1920x1080 30fps…", flush=True)
-        export_movie(project, output, log_path)
+        print(
+            f"[export] rendering H.264 {width}x{height} {fps}fps {args.bitrate_kbps}kbps…",
+            flush=True,
+        )
+        export_movie(project, output, log_path, width, height, fps, args.bitrate_kbps)
         print("[verify] probing export and extracting review frames…", flush=True)
-        report = verify_export(output, sum(r.final_seconds for r in final_plan), output_dir)
+        report = verify_export(
+            output, sum(r.final_seconds for r in final_plan), output_dir, width, height, fps
+        )
         report["project"] = str(project)
         report["commands"] = str(commands_path)
         report["clips"] = [
