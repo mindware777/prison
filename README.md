@@ -108,6 +108,9 @@ it stops being visible on screen.
 - Far crowd poses (`Rig::far_pose`): each looping clip is cut into frames at 10 per second (6–32 per clip), each frame
   is LOD2 deformed once into a static mesh and cached per rig (256 at most), and every body beyond 25 m draws the
   frame nearest its clip time. Bodies in a crossfade or a one-shot clip keep skinning LOD2.
+- Thin detail (cell-front and window bars, railings, fence wire): split into 4 m cells and dropped, crossfading out,
+  where the bars would be thinner than a pixel at the current resolution (`DrawParams::thickness`). Speed over
+  detail: a 3 cm bar goes at about 14 m at 540 lines (times `draw_distance`), fence wire within a few metres.
 - Everything: culled when smaller than `min_pixels` (1 px) on screen, and from the shadow map below 2 px. The shading
   tier distances (`lod_near`, `lod_far`) and batch draw distances are multiplied by `draw_distance`.
 - `DrawParams.shadow_distance` is a per-draw shadow distance (0 = unlimited); `DrawParams.shadow_only` draws a

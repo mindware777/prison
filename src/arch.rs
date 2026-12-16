@@ -223,9 +223,18 @@ pub struct Room<'a> {
     pub trim: Option<MaterialId>,
 }
 
+/// Thin geometry is split into cells this big (m) so near bars stay while
+/// far ones drop.
+pub const THIN_CELL: f32 = 4.0;
+
 #[derive(Default)]
 pub struct Builder {
     pub geos: Vec<(MaterialId, Geo)>,
+    /// Thin detail (bars, wires, railings) by material and thickness (m).
+    /// The renderer drops it where that thickness shrinks below a pixel at
+    /// the current resolution (`DrawParams::thickness`): past that it only
+    /// aliases into stripes and costs triangles.
+    pub thin: Vec<(MaterialId, f32, Geo)>,
     /// Shared meshes drawn at a transform (modelled props).
     pub instances: Vec<(MeshId, MaterialId, Mat4, crate::props::Range)>,
     pub colliders: Vec<Aabb>,
@@ -245,6 +254,22 @@ impl Builder {
         }
         self.geos.push((m, Geo::default()));
         &mut self.geos.last_mut().expect("geo").1
+    }
+
+    /// Geometry for thin detail of this `thickness` (m), dropped once it is
+    /// thinner than a pixel on screen.
+    pub fn thin(&mut self, m: MaterialId, thickness: f32) -> &mut Geo {
+        if let Some(i) = self.thin.iter().position(|(mm, t, _)| *mm == m && *t == thickness) {
+            return &mut self.thin[i].2;
+        }
+        self.thin.push((m, thickness, Geo::default()));
+        &mut self.thin.last_mut().expect("thin").2
+    }
+
+    /// A pipe in the thin-detail set (see [`Builder::thin`]).
+    pub fn thin_pipe(&mut self, m: MaterialId, a: Vec3, b: Vec3, radius: f32) {
+        let sides = if radius > 0.03 { 12 } else { 8 };
+        self.thin(m, radius * 2.0).cylinder(a, b, radius, sides, &flat);
     }
 
     pub fn solid(&mut self, s: Set, min: Vec3, max: Vec3) {
@@ -457,12 +482,12 @@ impl Builder {
     /// Railing between two points on a walkway at height `y`.
     pub fn railing(&mut self, m: MaterialId, a: Vec3, b: Vec3, post_every: f32) {
         let up = Vec3::Y;
-        self.pipe(m, a + up * 1.05, b + up * 1.05, 0.028);
-        self.pipe(m, a + up * 0.55, b + up * 0.55, 0.018);
+        self.thin_pipe(m, a + up * 1.05, b + up * 1.05, 0.028);
+        self.thin_pipe(m, a + up * 0.55, b + up * 0.55, 0.018);
         let n = (a.distance(b) / post_every).ceil().max(1.0) as i32;
         for i in 0..=n {
             let p = a.lerp(b, i as f32 / n as f32);
-            self.pipe(m, p, p + up * 1.05, 0.022);
+            self.thin_pipe(m, p, p + up * 1.05, 0.022);
         }
     }
 
@@ -472,7 +497,7 @@ impl Builder {
         let n = (a.distance(b) / spacing).round().max(1.0) as i32;
         for i in 0..=n {
             let p = a.lerp(b, i as f32 / n as f32);
-            self.pipe(m, Vec3::new(p.x, y0, p.z), Vec3::new(p.x, y1, p.z), radius);
+            self.thin_pipe(m, Vec3::new(p.x, y0, p.z), Vec3::new(p.x, y1, p.z), radius);
         }
     }
 
@@ -483,7 +508,7 @@ impl Builder {
         let n = ((y1 - y0) / cell).round().max(1.0) as i32;
         for i in 0..=n {
             let y = y0 + (y1 - y0) * i as f32 / n as f32;
-            self.pipe(m, Vec3::new(a.x, y, a.z), Vec3::new(b.x, y, b.z), 0.004);
+            self.thin_pipe(m, Vec3::new(a.x, y, a.z), Vec3::new(b.x, y, b.z), 0.004);
         }
         let d = (b - a).normalize_or_zero();
         let side = d.cross(Vec3::Y) * 0.02;
@@ -509,11 +534,65 @@ impl Builder {
                 Err(e) => warn!("building mesh: {e}"),
             }
         }
+        // Thin detail: one mesh per material, thickness and cell, each
+        // drawn only while it covers a pixel (crossfading out).
+        for (mat_id, thickness, geo) in &self.thin {
+            for (cell, part) in split_cells(geo, THIN_CELL) {
+                match r.create_mesh(&part.vertices, &part.indices) {
+                    Ok(mesh) => batch.add_mesh(mesh, *mat_id, DVec3::ZERO, Mat4::IDENTITY, DrawParams { thickness: *thickness, ..params }),
+                    Err(e) => warn!("building thin mesh {cell:?}: {e}"),
+                }
+            }
+        }
         for &(mesh, material, matrix, range) in &self.instances {
             let params = DrawParams { max_distance: range.max, min_distance: range.min, shadow_distance: range.shadow, ..params };
             batch.add_mesh(mesh, material, DVec3::ZERO, matrix, params);
         }
         r.seal_batch(&mut batch);
         (batch, self.colliders, self.lights)
+    }
+}
+
+/// Splits `geo` into horizontal cells of `size` (m) by triangle centroid.
+/// Vertices are copied per cell (shared ones duplicated as needed).
+pub(crate) fn split_cells(geo: &Geo, size: f32) -> Vec<((i32, i32), Geo)> {
+    use std::collections::HashMap;
+    let mut cells: HashMap<(i32, i32), (Geo, HashMap<u32, u32>)> = HashMap::new();
+    for tri in geo.indices.as_chunks::<3>().0 {
+        let c = tri.iter().fold([0.0f32; 3], |acc, &i| {
+            let p = geo.vertices[i as usize].position;
+            [acc[0] + p[0] / 3.0, acc[1] + p[1] / 3.0, acc[2] + p[2] / 3.0]
+        });
+        let key = ((c[0] / size).floor() as i32, (c[2] / size).floor() as i32);
+        let (g, remap) = cells.entry(key).or_default();
+        for &i in tri {
+            let j = *remap.entry(i).or_insert_with(|| {
+                g.vertices.push(geo.vertices[i as usize]);
+                (g.vertices.len() - 1) as u32
+            });
+            g.indices.push(j);
+        }
+    }
+    let mut out: Vec<_> = cells.into_iter().map(|(k, (g, _))| (k, g)).collect();
+    out.sort_by_key(|e| e.0);
+    out
+}
+
+#[cfg(test)]
+mod thin_tests {
+    use super::*;
+
+    #[test]
+    fn split_cells_keeps_every_triangle_once() {
+        let mut g = Geo::default();
+        for x in [0.5f32, 1.5, 5.0, 9.0] {
+            g.cylinder(Vec3::new(x, 0.0, 1.0), Vec3::new(x, 2.0, 1.0), 0.02, 6, &flat);
+        }
+        let parts = split_cells(&g, 4.0);
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts.iter().map(|(_, p)| p.indices.len()).sum::<usize>(), g.indices.len());
+        for (_, p) in &parts {
+            assert!(p.indices.iter().all(|&i| (i as usize) < p.vertices.len()));
+        }
     }
 }

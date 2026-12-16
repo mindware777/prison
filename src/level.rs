@@ -162,6 +162,8 @@ fn room_shade(floor: f32, ceil: f32, x0: f32, x1: f32, z0: f32, z1: f32) -> impl
 struct Builder {
     authored_window: bool,
     geos: Vec<(MaterialId, bool, Geo)>,
+    /// Thin detail by material, yard and thickness (see `arch::Builder::thin`).
+    thin: Vec<(MaterialId, bool, f32, Geo)>,
     /// Modelled props: shared mesh, material, transform, yard.
     instances: Vec<(MeshId, MaterialId, Mat4, bool, crate::props::Range)>,
     colliders: Vec<Aabb>,
@@ -185,6 +187,17 @@ impl Builder {
         &mut self.geos.last_mut().unwrap().2
     }
 
+    /// Bars and the like of this `thickness` (m): dropped beyond the
+    /// distance where they shrink below a pixel.
+    fn thin(&mut self, m: MaterialId, thickness: f32) -> &mut Geo {
+        let yard = self.yard;
+        if let Some(i) = self.thin.iter().position(|(mm, y, t, _)| *mm == m && *y == yard && *t == thickness) {
+            return &mut self.thin[i].3;
+        }
+        self.thin.push((m, yard, thickness, Geo::default()));
+        &mut self.thin.last_mut().unwrap().3
+    }
+
     fn collide(&mut self, min: Vec3, max: Vec3) {
         self.colliders.push(Aabb { min: Vec2::new(min.x, min.z), max: Vec2::new(max.x, max.z), low: false });
     }
@@ -193,6 +206,10 @@ impl Builder {
         self.colliders.push(Aabb { min: Vec2::new(min.x, min.z), max: Vec2::new(max.x, max.z), low: true });
     }
 }
+
+/// Cell-front bars: 32 mm rods (the flat cross bars are wider but go with
+/// them).
+const BAR_THICKNESS: f32 = 0.032;
 
 /// Vertical bars from x0 to x1 at depth z with horizontal flat bars.
 fn bar_row(g: &mut Geo, x0: f32, x1: f32, z: f32, y0: f32, y1: f32, spacing: f32) {
@@ -241,7 +258,7 @@ fn cell_shell(b: &mut Builder, m: &Mats, cx: f32, y0: f32, facing_north: bool, p
         gm.cuboid(Vec3::new(cx + wx0 - 0.01, y0 + wy0, bz0), Vec3::new(cx + wx0, y0 + wy1, bz1), 1.0, 2, &flat);
         gm.cuboid(Vec3::new(cx + wx1, y0 + wy0, bz0), Vec3::new(cx + wx1 + 0.01, y0 + wy1, bz1), 1.0, 1, &flat);
         // Window bars.
-        let gb = b.geo(m.bars);
+        let gb = b.thin(m.bars, 0.028);
         for i in 0..5 {
             let x = cx + wx0 + 0.07 + i as f32 * 0.14;
             gb.cylinder(Vec3::new(x, y0 + wy0, bz0 + 0.1), Vec3::new(x, y0 + wy1, bz0 + 0.1), 0.014, 8, &flat);
@@ -258,12 +275,12 @@ fn cell_shell(b: &mut Builder, m: &Mats, cx: f32, y0: f32, facing_north: bool, p
     }
     // Front: bars across, the door section left open for the sliding door.
     let fz = zf(0.03);
-    let gb = b.geo(m.bars);
+    let gb = b.thin(m.bars, BAR_THICKNESS);
     if player {
         bar_row(gb, cx - hw, cx + DOOR_X0, fz, y0, y0 + CELL_H, 0.13);
         bar_row(gb, cx + DOOR_X0 + DOOR_W, cx + hw, fz, y0, y0 + CELL_H, 0.13);
-        // Door track above the opening.
-        gb.solid(Vec3::new(cx - hw, y0 + 2.42, fz + 0.04), Vec3::new(cx + hw, y0 + 2.52, fz + 0.14), 1.0, &flat);
+        // Door track above the opening (solid enough to keep).
+        b.geo(m.bars).solid(Vec3::new(cx - hw, y0 + 2.42, fz + 0.04), Vec3::new(cx + hw, y0 + 2.52, fz + 0.14), 1.0, &flat);
     } else {
         bar_row(gb, cx - hw, cx + hw, fz, y0, y0 + CELL_H, 0.13);
     }
@@ -377,13 +394,14 @@ fn backdrop(b: &mut Builder, m: &Mats) {
     b.geo(m.yard).cuboid(Vec3::new(-80.0, -0.25, -90.0), Vec3::new(80.0, -0.2, -CELL_D - WALL), 4.0, 8, &flat);
     let gw = b.geo(m.outer_wall);
     gw.solid(Vec3::new(-80.0, -0.2, -36.6), Vec3::new(80.0, 6.5, -36.0), 3.0, &flat);
-    let gb = b.geo(m.bars);
+    let gb = b.thin(m.bars, 0.06);
     for i in 0..160 {
         let x = -80.0 + i as f32;
         gb.cylinder(Vec3::new(x, 6.5, -36.3), Vec3::new(x, 7.3, -36.3), 0.03, 6, &flat);
     }
+    let gr = b.geo(m.bars);
     for (y, z) in [(7.0, -36.3), (7.25, -36.25)] {
-        gb.cylinder(Vec3::new(-80.0, y, z), Vec3::new(80.0, y, z), 0.12, 10, &flat);
+        gr.cylinder(Vec3::new(-80.0, y, z), Vec3::new(80.0, y, z), 0.12, 10, &flat);
     }
     // Far buildings beyond the wall (massing) for depth.
     let gf = b.geo(m.outer_wall);
@@ -397,7 +415,7 @@ fn backdrop(b: &mut Builder, m: &Mats) {
 pub fn build(r: &mut Renderer, a: &mut Assets, kit: &Kit, compound: Option<StaticBatch>, props: &Props) -> Level {
     let m = load_mats(r, a, kit);
     let window = cell_window(r, a).map_err(|e| warn!("using procedural window: {e}")).ok();
-    let mut b = Builder { authored_window: window.is_some(), geos: Vec::new(), instances: Vec::new(), colliders: Vec::new(), yard: false };
+    let mut b = Builder { authored_window: window.is_some(), geos: Vec::new(), thin: Vec::new(), instances: Vec::new(), colliders: Vec::new(), yard: false };
 
     // --- Cells: south row (player's row) on two tiers, north row on two tiers.
     for k in -CELLS_EACH_SIDE..=CELLS_EACH_SIDE {
@@ -442,13 +460,13 @@ pub fn build(r: &mut Renderer, a: &mut Assets, kit: &Kit, compound: Option<Stati
             for y in [0.12f32, 1.1, 2.0] {
                 gm.solid(Vec3::new(gx - 0.03, y, zw.0), Vec3::new(gx + 0.03, y + 0.06, zw.1), 1.0, &flat);
             }
-            let gb = b.geo(m.bars);
+            let gb = b.thin(m.bars, BAR_THICKNESS);
             for i in 1..22 {
                 let z = zw.0 + 3.0 * i as f32 / 22.0;
                 gb.cylinder(Vec3::new(gx, 0.0, z), Vec3::new(gx, gate_top, z), 0.016, 6, &flat);
             }
         }
-        let gb = b.geo(m.bars);
+        let gb = b.thin(m.bars, 0.04);
         for i in 0..=12 {
             let z = zw.0 + 3.0 * i as f32 / 12.0;
             gb.cylinder(Vec3::new(wx, 4.0, z), Vec3::new(wx, 7.2, z), 0.02, 8, &flat);
@@ -604,6 +622,16 @@ pub fn build(r: &mut Renderer, a: &mut Assets, kit: &Kit, compound: Option<Stati
         match r.create_mesh(&geo.vertices, &geo.indices) {
             Ok(mesh) => target.add_mesh(mesh, *mat_id, DVec3::ZERO, Mat4::IDENTITY, params),
             Err(e) => warn!("level mesh: {e}"),
+        }
+    }
+    for (mat_id, yard, thickness, geo) in &b.thin {
+        let base = DrawParams { thickness: *thickness, ..Default::default() };
+        let (target, params) = if *yard { (&mut yard_batch, DrawParams { receive_shadow: false, ..base }) } else { (&mut batch, base) };
+        for (_, part) in crate::arch::split_cells(geo, crate::arch::THIN_CELL) {
+            match r.create_mesh(&part.vertices, &part.indices) {
+                Ok(mesh) => target.add_mesh(mesh, *mat_id, DVec3::ZERO, Mat4::IDENTITY, params),
+                Err(e) => warn!("level thin mesh: {e}"),
+            }
         }
     }
     for &(mesh, material, matrix, yard, range) in &b.instances {
