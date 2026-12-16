@@ -368,6 +368,14 @@ impl Game for Prison {
         ui.slider("time scale", &mut self.timescale, 0.25, 8.0, 0.25);
         ui.toggle("hud (F1)", &mut self.hud);
         ui.toggle("sim map (F3)", &mut self.sim_overlay);
+        if self.world.rigs.iter().any(character::Rig::has_hem) {
+            let mut cloth = character::cloth_enabled();
+            if ui.toggle("nedo cloth", &mut cloth) {
+                character::set_cloth_enabled(cloth);
+            }
+        } else {
+            ui.text("nedo cloth", "n/a (no hem joints)");
+        }
         if let Some(p) = self.sim.agent(self.sim.player()) {
             ui.text("player", format!("{:.1} {:.1} {:.1}  {:?}", p.pos.x, p.pos.y, p.pos.z, p.loc.place()));
         }

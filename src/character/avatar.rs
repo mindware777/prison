@@ -47,7 +47,12 @@ impl Avatar {
         };
         let model = assets.dressed_model(r, self.mesh, self.surfaces, bones)?;
         let mut rig = Rig::new(model, lib, self.skeleton, self.height);
-        if rig.model.node("Hem.00").is_some() && std::env::var_os("PRISON_NO_CLOTH").is_none() {
+        // The binding always loads when the model has hem joints, so the
+        // developer panel can switch it on; PRISON_NO_CLOTH starts it off.
+        if std::env::var_os("PRISON_NO_CLOTH").is_some() {
+            super::hem::set_enabled(false);
+        }
+        if rig.model.node("Hem.00").is_some() {
             rig.hem = super::hem::Binding::load(r, &rig.model)
                 .map_err(|e| warn!("using skeletal cloth: {e}"))
                 .ok();

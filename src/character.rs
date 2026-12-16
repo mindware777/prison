@@ -3,6 +3,7 @@
 
 mod avatar;
 mod hem;
+pub use hem::{enabled as cloth_enabled, set_enabled as set_cloth_enabled};
 pub use avatar::player_rig;
 
 use std::collections::HashMap;
@@ -254,6 +255,11 @@ pub struct Rig {
 }
 
 impl Rig {
+    /// Has a TinyNeDO hem binding (see [`cloth_enabled`]).
+    pub fn has_hem(&self) -> bool {
+        self.hem.is_some()
+    }
+
     pub fn new(model: Model, lib: &Library, skeleton: Skeleton, height: f32) -> Self {
         let owned: Vec<(String, String)> = match skeleton {
             Skeleton::Biped => UE_TO_BIPED.iter().map(|(s, d)| (s.to_string(), format!("Scavenger_ {d}"))).collect(),

@@ -3,6 +3,7 @@
 use atlas::math::{Mat4, Vec3};
 use atlas::render::{ComputeId, Model, Pose, Renderer};
 use atlas::{info, warn};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const N: usize = 12;
 const ANCHOR: usize = 4;
@@ -11,6 +12,19 @@ const WORDS: usize = 4 + 5 * 4 * N;
 const SHADER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/hem.spv"));
 const WEIGHTS: &[u8; 11272 * 4] =
     include_bytes!("../../third_party/tiny_nedo/tiny_nedo_v2_w32.f32.bin");
+
+/// Runtime switch for the TinyNeDO hem (developer panel; `PRISON_NO_CLOTH`
+/// starts it off). Off, the hem joints stay at their rest offsets, so the
+/// shirt bottom follows the skeleton like the rest of the clothing.
+static ENABLED: AtomicBool = AtomicBool::new(true);
+
+pub fn enabled() -> bool {
+    ENABLED.load(Ordering::Relaxed)
+}
+
+pub fn set_enabled(on: bool) {
+    ENABLED.store(on, Ordering::Relaxed);
+}
 
 pub(super) struct Binding {
     kernel: ComputeId,
@@ -148,7 +162,11 @@ impl Cloth {
         for (i, &joint) in b.joints.iter().enumerate() {
             pose.local[joint].translation = rest[i];
         }
-        if !self.disabled && dt.is_finite() && dt > 0. {
+        if !enabled() {
+            // Switched off: drop the solver state so switching back on
+            // starts from rest instead of a stale velocity history.
+            self.state = None;
+        } else if !self.disabled && dt.is_finite() && dt > 0. {
             let state = self
                 .state
                 .get_or_insert_with(|| Box::new(State::new(&anchors)));
