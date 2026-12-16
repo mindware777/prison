@@ -27,6 +27,7 @@ resumes.
 | Source | License | Content | Notes |
 |---|---|---|---|
 | [Poly Haven](https://polyhaven.com) | **CC0** | 71 models (4k/2k), 12 PBR texture sets (4k), 5 HDRIs (4k) | Alley / prison yard / factory kits |
+| [Sierra Water](https://patch.gg/rehan/sierra-water) by Rehan | **CC BY 4.0** | Foliage atlas (`sierra/forest.png`): five pines and an aspen used for the forest outside the wall | From `src/forest.webp` in <https://git.patch.gg/rehan/sierra-water.git>, converted to PNG with transparent texels filled (credit in `THIRD_PARTY_ASSETS.md`) |
 | [ambientCG](https://ambientcg.com) | **CC0** | 8 sets: chain-link, grating, graffiti, puddles and so on | 2K JPG |
 | [KinemIQ](https://kinemiq.itch.io/free-game-animations) | **CC0** | Animation clips (GLB + FBX) | Walk / run / combat / zombie etc. |
 | [Kenney](https://kenney.nl) | **CC0** | Low-poly blockout kits | Copied from `libreworld/assets/kenney` |
@@ -79,6 +80,7 @@ assets/
 │   ├── textures/<texture_id>/      # 4k JPG (diff, nor_gl, rough, ao, arm, disp)
 │   └── hdris/                      # 4k .hdr
 ├── ambientcg/<AssetId>/            # 2K JPG materials / decals
+├── sierra/forest.png               # Sierra Water foliage atlas (CC BY 4.0)
 ├── animations/kinemiq/{glb,fbx}/   # CC0 clips
 ├── characters/VitruvianGodot/      # CC0 humans (cloned by hand)
 ├── fab/<asset>/                    # free Fab assets + _fab.json

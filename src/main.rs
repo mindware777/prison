@@ -37,6 +37,7 @@ mod sfx;
 mod sim;
 mod sim_overlay;
 mod story;
+mod treeline;
 #[cfg(feature = "video")]
 mod video;
 mod voice;

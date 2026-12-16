@@ -52,6 +52,10 @@ CREDITS = [
     ("fab/free_prison_cell_sampler/", "Free Prison Cell Sampler by AssetsFactory\n"
      "  https://www.fab.com/listings/80019141-882a-4015-95de-660b36e051fb\n"
      "  Fab Standard License"),
+    ("sierra/", "Foliage atlas from Sierra Water by Rehan\n"
+     "  https://patch.gg/rehan/sierra-water\n"
+     "  CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/) — modified: converted to PNG,\n"
+     "  transparent texels filled from the nearest leaf colour"),
     ("polyhaven/", "Textures and models from Poly Haven (https://polyhaven.com) — CC0"),
     ("animations/kinemiq/", "Animations: KinemIQ Free Game Animations (https://kinemiq.itch.io/free-game-animations) — CC0"),
     ("fonts/notosanskr", "Noto Sans KR — SIL Open Font License 1.1 (licenses/OFL-NotoSansKR.txt)"),

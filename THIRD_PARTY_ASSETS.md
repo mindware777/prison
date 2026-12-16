@@ -28,6 +28,7 @@ screen and the release README.
 | Zombie Number 6 — Animated | Tony Flanagan | <https://www.fab.com/listings/e651e65f-3b10-4e0c-b363-b1e72c6204f8> | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | None |
 | Ninja Number 6 — Animated | Tony Flanagan | <https://www.fab.com/listings/0241f17c-5b2c-4163-8467-14cb0ba5ee41> | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | None |
 | Tokyo Takeshiba PLATEAU Game-Ready Sample v2 | Authentic Japan 3D Assets | <https://www.fab.com/listings/a0430014-6808-4291-9199-0e4f49051e9c> | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | None |
+| Sierra Water — foliage atlas (`src/forest.webp`) | Rehan | <https://patch.gg/rehan/sierra-water> | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | Converted to PNG with transparent texels filled from the nearest leaf colour; used as crossed tree cards outside the prison wall |
 | FREE Testing Chamber | Larissa Sgobbo | <https://www.fab.com/listings/36a8e613-e2ff-43ad-9158-c0f5ad40272f> | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) | None |
 
 \* Wash Basin's Fab license field says CC-BY while its title and description say CC0 1.0. It keeps the stricter

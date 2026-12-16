@@ -138,6 +138,7 @@ pub fn load(r: &mut Renderer, a: &mut Assets, k: &Kit) -> Option<StaticBatch> {
     if !unknown.is_empty() {
         warn!("prison compound: no material for {unknown:?}");
     }
+    crate::treeline::plant(r, a, &mut batch);
     r.seal_batch(&mut batch);
     info!("prison compound: {count} meshes");
     Some(batch)

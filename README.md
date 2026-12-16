@@ -117,6 +117,8 @@ it stops being visible on screen.
   shadow-only proxy mesh.
 - Simplified meshes are made at load time by `atlas::asset::simplify` (grid vertex clustering that keeps skinning).
   The prison compound (`compound.rs`) has its own draw and shadow distances per detail class.
+- Forest outside the wall (`src/treeline.rs`): about 4,800 pines and aspens in a band 38–200 m out, each two crossed
+  alpha-cut cards (8 triangles) from the Sierra Water foliage atlas, chunked by 80 m for culling, unshadowed.
 - Crowds: at most `GATHER_MAX` (16) crowd bodies per scene, and at most `CLOSE_MAX` (8) of them within
   `CLOSE_RADIUS` (6 m) of the player, where they'd be full-detail meshes (`scenes/play.rs`). Other agents keep living in
   the sim without a body. A body keeps its agent while the agent stays in the place (no reshuffling as the player
