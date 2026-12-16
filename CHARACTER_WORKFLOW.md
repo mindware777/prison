@@ -43,11 +43,13 @@ must be original; references are for anatomy and style, not for matching.
 1. Add the Rigify human metarig, fit the bones to the body (joint centers, not the skin surface) and generate the rig.
 2. Skin the body with automatic weights, then fix them by hand: shoulders, armpits, elbows, wrists, fingers, hips,
    groin, knees, neck. Weights: at most 4 influences per vertex, normalized.
-3. The game contract is the **deform skeleton**, not Rigify's controls. The game maps library motions onto Mixamo
-   names (`mixamorig:Hips` … `mixamorig:Head`, 52 joints) in `src/character.rs` (`UE_TO_MIXAMO`). Either:
-   - export only Rigify's `DEF-` bones renamed to the Mixamo names (recommended: hair, outfits and the game code keep
-     working unchanged), or
-   - add a Rigify mapping next to `UE_TO_MIXAMO` and a `Skeleton` variant in the game.
+3. The game contract is Rigify's **deform skeleton**, not its controls. **Do not use a Mixamo rig and do not rename
+   Rigify bones to Mixamo names.** Keep the generated `DEF-` names (`DEF-spine`, `DEF-upper_arm.L`, `DEF-thigh.L`,
+   `DEF-f_index.01.L` …), export only deform bones (no controls, `ORG-` or `MCH-` bones), and add a Rigify mapping
+   next to the game's motion table in `src/character.rs` (`Skeleton::Rigify` + `UE_TO_RIGIFY`): the KinemIQ clips'
+   52 UE mannequin roles map onto the matching Rigify `DEF-` bones. The game resolves bones by contract role
+   (`Head` for hair, hips/thighs for facing, …), not by a hard-coded rig name. Unmapped `DEF-` bones (face, extra
+   spine, …) simply stay in their rest pose.
    Extra helper joints (like the shirt's `Hem.00`–`Hem.11` under the hips) are allowed; give them stable names.
 4. Animation check in Blender: play the test set and look for collapsing volume, candy-wrapper twists and popping.
    - Walk, run, sit, crouch, arms overhead, arms crossed, punch, look left/right/up/down, head tilt.
@@ -110,8 +112,9 @@ Texturing can run alongside steps 4–5 once the parts it covers are locked.
 
 ## 7. Export
 
-1. glTF binary, Y up, skins and shape keys on, only the deform skeleton and the character's meshes (no scene, lights
-   or cameras).
+1. glTF binary, Y up, skins and shape keys on, only the Rigify deform skeleton (`DEF-` bones; no controls, `ORG-` or
+   `MCH-` bones) and the character's meshes (no scene, lights or cameras). In Blender's glTF exporter enable
+   *Deformation Bones Only*.
 2. Node names are the contract with `src/character/avatar.rs`, which assigns materials by node name (`face`, `body`,
    `eye`, `shirt`, `pants` ...). Keep them stable between versions.
 3. Put the GLB and its PNGs together under `assets/custom/<character>/<version>/`. `assets/` is not in Git; back it up
