@@ -256,6 +256,12 @@ impl Game for Prison {
             game.baked = true;
             return Ok(game);
         }
+        // Debug: PRISON_FXAA=0 turns anti-aliasing off (to compare edges).
+        if std::env::var("PRISON_FXAA").is_ok_and(|v| v == "0") {
+            let r = e.renderer();
+            let q = atlas::render::Quality { fxaa: false, ..*r.quality() };
+            r.set_quality(q);
+        }
         #[cfg(feature = "video")]
         if let Some(c) = video::config() {
             game.recorder = Some(video::Recorder::start(e, c));
@@ -346,7 +352,7 @@ impl Game for Prison {
             };
             rec.frame(e, shot);
             // The end card for a few seconds, then done.
-            if rec.end_seconds() > 5.0 {
+            if rec.end_seconds() > 5.0 || rec.done() {
                 e.quit();
             }
         }
@@ -377,6 +383,18 @@ impl Game for Prison {
             }
         } else {
             ui.text("nedo cloth", "n/a (no hem joints)");
+        }
+        // Hits (character/strike.rs): what the player swings with (F / left click).
+        if let Active::Play(scene) = &mut self.active
+            && let Some(b) = scene.play.bodies.first_mut()
+        {
+            use character::strike::Weapon;
+            const WEAPONS: [Weapon; 4] = [Weapon::Fist, Weapon::Baton, Weapon::Tray, Weapon::Chair];
+            let mut k = WEAPONS.iter().position(|&x| x == b.weapon).unwrap_or(0);
+            if ui.choice("weapon", &mut k, &["fist", "baton", "tray", "chair"]) {
+                b.weapon = WEAPONS[k];
+            }
+            ui.slider("swing strength", &mut b.strength, 0.5, 2.0, 0.1);
         }
         if let Some(p) = self.sim.agent(self.sim.player()) {
             ui.text("player", format!("{:.1} {:.1} {:.1}  {:?}", p.pos.x, p.pos.y, p.pos.z, p.loc.place()));

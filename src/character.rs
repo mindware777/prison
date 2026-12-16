@@ -3,6 +3,7 @@
 
 mod avatar;
 mod hem;
+pub mod strike;
 pub use hem::{enabled as cloth_enabled, set_enabled as set_cloth_enabled};
 pub use avatar::player_rig;
 
@@ -253,6 +254,8 @@ pub struct Rig {
     own: HashMap<String, usize>,
     /// Hips/pelvis node, for baking root motion.
     root: Option<usize>,
+    /// Nodes by UE mannequin role ("Head", "hand_r", ...), for hits.
+    roles: HashMap<&'static str, usize>,
     /// Far-tier poses: the coarsest LOD frozen at a few frames per looping
     /// clip, shared by every distant body playing that clip (instanced).
     far: RefCell<HashMap<FarKey, BakedPose>>,
@@ -295,8 +298,23 @@ impl Rig {
         let gaze = ["spine_03", "neck_01", "Head"].map(|role| {
             pairs.iter().find(|(src, _)| *src == role).and_then(|(_, dst)| model.node(dst))
         });
+        let table = match skeleton {
+            Skeleton::Biped => UE_TO_BIPED,
+            Skeleton::Mixamo => UE_TO_MIXAMO,
+        };
+        let roles = table.iter().zip(&pairs).filter_map(|((role, _), (_, dst))| Some((*role, model.node(dst)?))).collect();
         Self {
-            lod: Vec::new(), hem: None, gaze, scale: height / size, model, retarget, face, own, root, far: RefCell::default() }
+            lod: Vec::new(), hem: None, gaze, scale: height / size, model, retarget, face, own, root, roles, far: RefCell::default() }
+    }
+
+    /// The node playing a UE mannequin role ("Head", "hand_r", ...).
+    pub fn bone(&self, role: &str) -> Option<usize> {
+        self.roles.get(role).copied()
+    }
+
+    /// Rotation from the model's rest facing to +Z.
+    pub fn face_rotation(&self) -> Quat {
+        self.face
     }
 
     /// The far-tier pose for `key`, baking it from `pose` on first use.
@@ -350,6 +368,8 @@ pub struct Character {
     /// The far-tier frame this pose stands for (looping clips only, not
     /// while crossfading).
     far: Option<FarKey>,
+    /// Hit reactions (joint springs, stagger, falls).
+    pub react: strike::Reaction,
     /// Hide meshes (e.g. a backpack) by part index.
     pub hidden: Vec<usize>,
 }
@@ -374,6 +394,7 @@ impl Character {
             speed: 1.0,
             fade: None,
             far: None,
+            react: strike::Reaction::default(),
             hidden: Vec::new(),
         })
     }
@@ -454,6 +475,30 @@ impl Character {
             }
         }
         self.pose.update_world(model);
+        self.react.step(dt);
+        self.react.apply(rig, &mut self.pose);
+    }
+
+    /// The body's hit capsules in world space.
+    pub fn capsules(&self, rigs: &[Rig], out: &mut Vec<strike::Capsule>) {
+        strike::capsules(&rigs[self.rig], &self.pose, self.matrix(rigs), out);
+    }
+
+    /// Where this body's `weapon` would make contact (world space).
+    pub fn strikers(&self, rigs: &[Rig], weapon: strike::Weapon, out: &mut Vec<Vec3>) {
+        strike::strikers(&rigs[self.rig], &self.pose, self.matrix(rigs), weapon, out);
+    }
+
+    /// Throws an arm toward `target` by `w` (0..1), for a punch.
+    pub fn reach(&mut self, rigs: &[Rig], right: bool, target: Vec3, w: f32) {
+        let m = self.matrix(rigs);
+        strike::reach_toward(&rigs[self.rig], &mut self.pose, m, right, target, w);
+    }
+
+    /// Takes a hit on part `part`; true if it knocks the body down.
+    pub fn take_hit(&mut self, rigs: &[Rig], part: usize, impact: &atlas::physics::Impact) -> bool {
+        let m = self.matrix(rigs);
+        self.react.hit(&rigs[self.rig], &self.pose, m, self.yaw, part, impact)
     }
 
     /// Distribute an additive look across the upper torso, neck and head.
@@ -479,7 +524,9 @@ impl Character {
 
     pub fn matrix(&self, rigs: &[Rig]) -> Mat4 {
         let rig = &rigs[self.rig];
-        Mat4::from_scale_rotation_translation(Vec3::splat(rig.scale), Quat::from_rotation_y(self.yaw) * rig.face, self.pos)
+        // A fall tips the whole body about its feet.
+        let tilt = self.react.tilt().unwrap_or(Quat::IDENTITY);
+        Mat4::from_scale_rotation_translation(Vec3::splat(rig.scale), tilt * Quat::from_rotation_y(self.yaw) * rig.face, self.pos)
     }
 
     /// Seat placement and animation probes work with either rig family.

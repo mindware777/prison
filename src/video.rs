@@ -9,6 +9,9 @@
 //! - `PRISON_VIDEO_SCENES=1-7`  which scenes (1-based, inclusive)
 //! - `PRISON_VIDEO_CRF=23`      x264 quality (lower is better)
 //! - `PRISON_VIDEO_HUD=0`       hide the HUD (clean plates)
+//! - `PRISON_VIDEO_FRAMES=N`    debugging: stop after N frames and also save
+//!                              the last one as `still.png` (lossless), e.g.
+//!                              with `PRISON_CAM` pinning the camera on a spot
 //!
 //! Rendering speed doesn't matter: a slow frame is still 1/fps of game
 //! time, so the video plays at full speed however long it takes to make.
@@ -28,6 +31,8 @@ pub struct Config {
     pub last: usize,
     pub crf: u32,
     pub hud: bool,
+    /// Stop after this many frames, saving the last as a PNG.
+    pub frames: Option<u64>,
 }
 
 static CONFIG: OnceLock<Option<Config>> = OnceLock::new();
@@ -52,6 +57,7 @@ pub fn config() -> Option<&'static Config> {
                 last: last.max(first),
                 crf: num("PRISON_VIDEO_CRF", 23).min(51),
                 hud: std::env::var("PRISON_VIDEO_HUD").map_or(true, |v| v != "0"),
+                frames: std::env::var("PRISON_VIDEO_FRAMES").ok().and_then(|v| v.parse().ok()),
             })
         })
         .as_ref()
@@ -100,6 +106,7 @@ pub struct Recorder {
     enc: Option<Encoder>,
     pub end_frames: u64,
     total: u64,
+    limit: Option<u64>,
 }
 
 impl Recorder {
@@ -110,7 +117,7 @@ impl Recorder {
         }
         info!("video: recording to {} at {} fps", c.dir.display(), c.fps);
         let _ = std::fs::remove_file(c.dir.join("voice_cues.tsv"));
-        Recorder { fps: c.fps, crf: c.crf, dir: c.dir.clone(), drawn: Shot::None, enc: None, end_frames: 0, total: 0 }
+        Recorder { fps: c.fps, crf: c.crf, dir: c.dir.clone(), drawn: Shot::None, enc: None, end_frames: 0, total: 0, limit: c.frames }
     }
 
     /// Call once per frame with what this frame draws.
@@ -128,6 +135,11 @@ impl Recorder {
             self.end_frames += 1;
         }
         self.drawn = now;
+    }
+
+    /// The frame limit (`PRISON_VIDEO_FRAMES`) is reached.
+    pub fn done(&self) -> bool {
+        self.limit.is_some_and(|n| self.total >= n)
     }
 
     /// Seconds of `End` recorded so far.
@@ -175,8 +187,32 @@ impl Recorder {
         }
         enc.frames += 1;
         self.total += 1;
+        if self.done() {
+            self.still(&f);
+        }
         if self.total.is_multiple_of(self.fps as u64 * 10) {
             info!("video: {:.0} s recorded", self.total as f32 / self.fps as f32);
+        }
+    }
+
+    /// Saves a frame as `still.png` (lossless, unlike the mp4).
+    fn still(&self, f: &atlas::render::CapturedFrame) {
+        let path = self.dir.join("still.png");
+        let child = Command::new("ffmpeg")
+            .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", if f.bgra { "bgra" } else { "rgba" }])
+            .args(["-s", &format!("{}x{}", f.width, f.height), "-i", "-", "-frames:v", "1"])
+            .arg(&path)
+            .stdin(Stdio::piped())
+            .spawn();
+        match child {
+            Ok(mut child) => {
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(&f.pixels);
+                }
+                let _ = child.wait();
+                info!("video: {}", path.display());
+            }
+            Err(err) => warn!("video: can't start ffmpeg ({err})"),
         }
     }
 

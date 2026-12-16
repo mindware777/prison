@@ -121,6 +121,14 @@ it stops being visible on screen.
 - Walking (`scenes/nav.rs`): an occupancy grid rasterized from the colliders (grown by the body radius), A* plus string
   pulling. The autopilot, scripted walks and the crowd follow these routes around tables and stools; sitting down and
   standing up slide between the stand point and the seat.
+- Fights (first draft, `character/strike.rs`): bodies are capsules on the posed skeleton, strikers are spheres on the
+  fists or the held tool (`Weapon`: fist, baton, tray, chair, each with an effective mass and swing speed), and a hit
+  carries mass × speed of momentum. It bends the joints above the part it lands on (r × J on damped springs back to
+  the animation), pushes the body, and enough of it in a short time knocks the body down; it lies limp, then gets up.
+  Swings hit whoever is in the way, not only the target. The player punches with F or the left mouse button (the
+  developer panel picks the weapon and swing strength); a first punch starts a fight in the sim. There are no punch
+  clips yet: a punch is the generic reach clip with the arm thrown at the opponent. The engine only has a slot for
+  this (`atlas::physics::impact`) until it gets an active-ragdoll solver.
 - Dialogue shots (`Play::hush`): while someone speaks or a choice is open, the floor behind the conversation in frame
   is closed to the crowd. Bodies route around it and anyone already inside holds still (seated ones stay seated), so
   nobody walks through the background. Guards running to a fight and brawlers are exempt.

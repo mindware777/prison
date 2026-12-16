@@ -10,9 +10,11 @@ use atlas::audio::{Listener, PlayParams, Voice};
 use atlas::i18n::{tr, trf};
 use atlas::math::{DVec3, Vec2, Vec3};
 use atlas::render::{Camera, Color, Environment, Renderer};
-use atlas::{Engine, Key};
+use atlas::physics::Impact;
+use atlas::{Engine, Key, MouseButton};
 
 use crate::areas::Seat;
+use crate::character::strike::{Capsule, Weapon};
 use crate::character::{Character, Clip, Motion};
 use crate::hud::{Objective, Ui};
 use crate::level::Aabb;
@@ -38,6 +40,14 @@ const REPLAN: f32 = 1.5;
 /// camera's view (rad), or beyond `VIEW_FAR` m.
 const VIEW_HALF_ANGLE: f32 = 1.05;
 const VIEW_FAR: f32 = 45.0;
+/// An attack (s): the swing's active part, when its strikers hit, and its
+/// whole length, during which the body doesn't walk.
+const ATTACK_ACTIVE: (f32, f32) = (0.12, 0.55);
+/// The punch's arm extension peaks this far (s) into the attack.
+const PUNCH_PEAK: f32 = 0.3;
+const ATTACK_LEN: f32 = 0.9;
+/// One hit per attacker and target within this long (s).
+const HIT_COOLDOWN: f32 = 0.45;
 
 fn smooth(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
@@ -89,6 +99,33 @@ pub struct Body {
     /// Sliding into or out of a seat.
     glide: Option<Glide>,
     route: Route,
+    /// What it hits with, and how hard it swings (1 = average).
+    pub weapon: Weapon,
+    pub strength: f32,
+    /// Time since its current attack started (`ATTACK_LEN`+ = not attacking).
+    attack_t: f32,
+    /// Striker positions last frame (for their speed).
+    strike_prev: Vec<Vec3>,
+    /// Recently hit bodies and the time left before they can be hit again.
+    hit_cool: Vec<(usize, f32)>,
+    /// Swings thrown (fists alternate left and right).
+    punches: u32,
+}
+
+impl Body {
+    fn attacking(&self) -> bool {
+        self.attack_t < ATTACK_LEN
+    }
+
+    /// Starts a swing (no-op while one is under way or while down).
+    pub fn attack(&mut self) {
+        if self.attacking() || self.seated || self.ch.react.down() {
+            return;
+        }
+        self.attack_t = 0.0;
+        self.punches += 1;
+        self.ch.restart(Clip::Lib(Motion::Interact), 0.1);
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -370,7 +407,7 @@ impl Play {
     pub fn spawn(&mut self, r: &mut Renderer, w: &World, rig: usize, pos: Vec3, yaw: f32, agent: Option<AgentId>) -> usize {
         let idle = idle_clip(w, rig, 0);
         let ch = Character::new(r, &w.rigs, &w.lib, rig, pos, yaw, idle).expect("character");
-        self.bodies.push(Body { ch, agent, goal: Goal::Idle, run: false, visible: true, crowd: false, seat: None, waypoint: 0, seated: false, name: None, idle, sat: None, glide: None, route: Route::default() });
+        self.bodies.push(Body { ch, agent, goal: Goal::Idle, run: false, visible: true, crowd: false, seat: None, waypoint: 0, seated: false, name: None, idle, sat: None, glide: None, route: Route::default(), weapon: Weapon::Fist, strength: 1.0, attack_t: ATTACK_LEN, strike_prev: Vec::new(), hit_cool: Vec::new(), punches: 0 });
         self.bodies.len() - 1
     }
 
@@ -515,6 +552,7 @@ impl Play {
         let input = e.input();
         let (mdx, mdy) = input.mouse_delta();
         let interact = input.was_pressed(Key::E);
+        let punch = input.was_pressed(Key::F) || input.was_mouse_pressed(MouseButton::Left);
         let fwd = input.axis(Key::S, Key::W);
         let side = input.axis(Key::A, Key::D);
         let run = input.is_down(Key::LeftShift);
@@ -568,10 +606,15 @@ impl Play {
         self.update_crowd(e.renderer(), w, sim, dt);
         self.drive_bodies(w, dt);
         self.separate();
+        if punch && self.control && self.player_goal.is_none() && self.ask.is_none() && let Some(b) = self.bodies.first_mut() {
+            b.attack();
+        }
         for b in self.bodies.iter_mut().filter(|b| b.visible) {
             b.ch.update(&w.rigs, &w.lib, dt);
             b.ch.update_cloth(e.renderer(), &w.rigs, dt);
         }
+        self.aim_punches(w);
+        self.strikes(w, sim, dt);
         self.voice_lines(e);
         for b in &self.bodies {
             if let Some(id) = b.agent {
@@ -649,7 +692,7 @@ impl Play {
             self.move_player(w, step, dt, run);
         } else {
             let b = &mut self.bodies[0];
-            if !b.seated {
+            if !b.seated && !b.attacking() && !b.ch.react.down() {
                 b.ch.play(b.idle, 0.3);
             }
         }
@@ -657,7 +700,7 @@ impl Play {
 
     fn move_player(&mut self, w: &World, step: Vec2, dt: f32, run: bool) {
         let b = &mut self.bodies[0];
-        if b.seated {
+        if b.seated || b.attacking() || b.ch.react.down() {
             return;
         }
         let p = b.ch.pos;
@@ -714,6 +757,10 @@ impl Play {
             if i == 0 && self.player_goal.is_none() {
                 continue;
             }
+            // Knocked down: lie there; mid-swing: finish it.
+            if b.ch.react.down() || (b.attacking() && !matches!(b.goal, Goal::Brawl(_))) {
+                continue;
+            }
             let here = Vec2::new(b.ch.pos.x, b.ch.pos.z);
             // A crowd body in the shot's background holds still (seated
             // ones stay seated) until the dialogue ends; guards running to
@@ -743,7 +790,7 @@ impl Play {
                 Goal::Brawl(j) => {
                     let o = positions.get(j).copied().unwrap_or(b.ch.pos);
                     let away = Vec3::new(b.ch.pos.x - o.x, 0.0, b.ch.pos.z - o.z).normalize_or_zero();
-                    Some(o + if away == Vec3::ZERO { Vec3::X * 0.8 } else { away * 0.8 })
+                    Some(o + if away == Vec3::ZERO { Vec3::X * 0.7 } else { away * 0.7 })
                 }
                 _ => None,
             };
@@ -804,12 +851,125 @@ impl Play {
                 Goal::Brawl(j) => {
                     let o = positions.get(j).copied().unwrap_or(b.ch.pos);
                     b.ch.yaw += angle_diff(b.ch.yaw, yaw_to(b.ch.pos, o)) * (dt * 10.0).min(1.0);
-                    if b.ch.clip() != Clip::Lib(Motion::Interact) || b.ch.finished(&w.lib) || b.ch.clip_time() > 0.9 {
-                        b.ch.restart(Clip::Lib(Motion::Interact), 0.1);
+                    if !b.attacking() {
+                        b.attack();
                     }
                 }
                 Goal::Act(c) => b.ch.play(c, 0.3),
                 Goal::Idle => b.ch.play(b.idle, 0.35),
+            }
+        }
+    }
+
+    /// Throws each swinging arm at the opponent: the brawl target, or
+    /// whoever is closest in front. Alternate punches go for the face.
+    fn aim_punches(&mut self, w: &World) {
+        let at: Vec<(Vec3, bool)> = self.bodies.iter().map(|b| (b.ch.pos, b.visible)).collect();
+        for (i, b) in self.bodies.iter_mut().enumerate() {
+            if !b.visible || !b.attacking() || b.ch.react.down() {
+                continue;
+            }
+            let fwd = b.ch.forward();
+            let target = match b.goal {
+                Goal::Brawl(j) if j != i => Some(j),
+                _ => at
+                    .iter()
+                    .enumerate()
+                    .filter(|&(j, &(p, vis))| {
+                        let d = Vec3::new(p.x - b.ch.pos.x, 0.0, p.z - b.ch.pos.z);
+                        j != i && vis && d.length() < 1.4 && d.normalize_or_zero().dot(fwd) > 0.5
+                    })
+                    .min_by(|x, y| x.1.0.distance(b.ch.pos).total_cmp(&y.1.0.distance(b.ch.pos)))
+                    .map(|(j, _)| j),
+            };
+            let Some(j) = target else { continue };
+            let height = if b.punches % 2 == 0 { 1.62 } else { 1.32 };
+            let aim = at[j].0 + Vec3::Y * height;
+            let phase = (b.attack_t / PUNCH_PEAK).min((ATTACK_LEN - b.attack_t) / (ATTACK_LEN - PUNCH_PEAK)).clamp(0.0, 1.0);
+            let w8 = phase * phase * (3.0 - 2.0 * phase);
+            let right = b.weapon != Weapon::Fist || b.punches % 2 == 1;
+            b.ch.reach(&w.rigs, right, aim, w8);
+        }
+    }
+
+    /// Resolves swings: every attacking body's strikers against every other
+    /// body nearby (whoever is in the way gets hit, not only the target),
+    /// then moves staggered bodies.
+    fn strikes(&mut self, w: &World, sim: &mut Sim, dt: f32) {
+        if dt <= 0.0 {
+            return;
+        }
+        for b in &mut self.bodies {
+            b.attack_t += dt;
+            b.hit_cool.retain_mut(|c| {
+                c.1 -= dt;
+                c.1 > 0.0
+            });
+        }
+        let mut caps: Vec<Option<Vec<Capsule>>> = vec![None; self.bodies.len()];
+        let mut hits: Vec<(usize, usize, usize, Impact)> = Vec::new();
+        let mut points = Vec::new();
+        for a in 0..self.bodies.len() {
+            let b = &self.bodies[a];
+            if !b.visible || !b.attacking() {
+                continue;
+            }
+            b.ch.strikers(&w.rigs, b.weapon, &mut points);
+            let prev = if b.strike_prev.len() == points.len() { b.strike_prev.clone() } else { points.clone() };
+            let active = b.attack_t >= ATTACK_ACTIVE.0 && b.attack_t <= ATTACK_ACTIVE.1 && !b.ch.react.down();
+            if active {
+                let striker = b.weapon.striker();
+                let swing = b.weapon.swing() * b.strength;
+                'targets: for t in 0..self.bodies.len() {
+                    let tb = &self.bodies[t];
+                    if t == a || !tb.visible || tb.ch.pos.distance(b.ch.pos) > 2.2 || b.hit_cool.iter().any(|c| c.0 == t) {
+                        continue;
+                    }
+                    let list = caps[t].get_or_insert_with(|| {
+                        let mut v = Vec::new();
+                        tb.ch.capsules(&w.rigs, &mut v);
+                        v
+                    });
+                    for (k, &p) in points.iter().enumerate() {
+                        for c in list.iter() {
+                            let q = c.axis_point(p);
+                            let d = p - q;
+                            if d.length() >= c.radius + striker.radius {
+                                continue;
+                            }
+                            // The animation's own hand speed, or the swing's
+                            // committed speed, whichever is faster.
+                            let anim = (p - prev[k]) / dt;
+                            let dir = if anim.length() > 1.0 { anim.normalize_or_zero() } else { (q - (b.ch.pos + Vec3::Y * 1.3)).normalize_or_zero() };
+                            let point = q + d.normalize_or_zero() * c.radius;
+                            hits.push((a, t, c.part, Impact::new(striker, point, dir * anim.length().max(swing))));
+                            continue 'targets;
+                        }
+                    }
+                }
+            }
+            self.bodies[a].strike_prev = points.clone();
+        }
+        for (a, t, part, impact) in hits {
+            self.bodies[a].hit_cool.push((t, HIT_COOLDOWN));
+            let down = self.bodies[t].ch.take_hit(&w.rigs, part, &impact);
+            atlas::info!("hit: {a} -> {t} part {part}, {:.0} N·s{}", impact.momentum, if down { ", down" } else { "" });
+            // The player throwing the first punch starts a fight in the sim
+            // (the victim fights back, guards respond).
+            if a == 0
+                && let (Some(me), Some(them)) = (self.bodies[0].agent, self.bodies[t].agent)
+                && sim.agent(them).is_some_and(|x| x.activity.act != Act::Fight)
+            {
+                sim.start_fight(me, them);
+            }
+        }
+        // Stagger: slide where the hits pushed, keeping out of walls.
+        for b in self.bodies.iter_mut().filter(|b| b.visible && !b.seated) {
+            let push = b.ch.react.push;
+            if push.length_squared() > 1e-6 {
+                let p = b.ch.pos;
+                let np = self.walls.collide(Vec2::new(p.x + push.x * dt, p.z + push.z * dt), RADIUS);
+                b.ch.pos = Vec3::new(np.x, p.y, np.y);
             }
         }
     }
@@ -964,6 +1124,8 @@ impl Play {
                 b.sat = None;
                 b.glide = None;
                 b.route = Route::default();
+                b.weapon = if rig == RIG_GUARD { Weapon::Baton } else { Weapon::Fist };
+                b.ch.react = Default::default();
                 sim.embody(id);
             }
         }
