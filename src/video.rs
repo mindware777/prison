@@ -9,6 +9,8 @@
 //! - `PRISON_VIDEO_SCENES=1-7`  which scenes (1-based, inclusive)
 //! - `PRISON_VIDEO_CRF=23`      x264 quality (lower is better)
 //! - `PRISON_VIDEO_HUD=0`       hide the HUD (clean plates)
+//! - `PRISON_PORTRAIT=1`      record the character screen instead (face
+//!                              close-up, for look development)
 //! - `PRISON_VIDEO_FRAMES=N`    debugging: stop after N frames and also save
 //!                              the last one as `still.png` (lossless), e.g.
 //!                              with `PRISON_CAM` pinning the camera on a spot
@@ -87,6 +89,8 @@ pub enum Shot {
     None,
     Scene(usize),
     End,
+    /// The character screen (`PRISON_PORTRAIT`).
+    Portrait,
 }
 
 struct Encoder {
@@ -157,6 +161,7 @@ impl Recorder {
         if self.enc.is_none() {
             let name = match shot {
                 Shot::Scene(i) => format!("scene_{:02}.mp4", i + 1),
+                Shot::Portrait => "portrait.mp4".to_owned(),
                 _ => "end.mp4".to_owned(),
             };
             let path = self.dir.join(&name);

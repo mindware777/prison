@@ -57,10 +57,22 @@ pub const CHARACTER_TEXTURES: u32 = 2048;
 #[derive(Clone, Copy)]
 pub enum Surface {
     Solid([f32; 4]),
-    Color,
     Pbr([f32; 4]),
-    Fiber,
     Skin([f32; 4]),
+    /// Eyeball: `{name}_color.png` under a glassy cornea (catchlights).
+    Eye,
+    /// The material embedded in the model (its color, textures, normal and
+    /// ORM maps or roughness/metallic factors, vertex colors), shaded as
+    /// `Shade`. For models that carry their own look, no side files.
+    Own(Shade),
+}
+
+/// Shading model for [`Surface::Own`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Shade {
+    Skin,
+    Eye,
+    Pbr,
 }
 
 impl Assets {
@@ -72,6 +84,18 @@ impl Assets {
         required_bones: &[&str],
     ) -> Result<Model, String> {
         let data = self.model_data(path, 2048)?;
+        self.dress(r, path, &data, surfaces, required_bones)
+    }
+
+    /// [`Assets::dressed_model`] for data already read (and perhaps edited).
+    pub fn dress(
+        &self,
+        r: &mut Renderer,
+        path: &str,
+        data: &ModelData,
+        surfaces: &[(&str, Surface)],
+        required_bones: &[&str],
+    ) -> Result<Model, String> {
         let root = path.rsplit_once('/').ok_or_else(|| format!("{path} needs a material directory"))?.0;
         for &bone in required_bones {
             if !data.nodes.iter().any(|n| n.name == bone) {
@@ -87,8 +111,15 @@ impl Assets {
             }
             slots.push((name, surface, &node.meshes));
         }
-        let mut model = r.load_model(&data, path).map_err(|e| e.to_string())?;
+        let mut model = r.load_model(data, path).map_err(|e| e.to_string())?;
         for (name, surface, meshes) in slots {
+            if let Surface::Own(shade) = surface {
+                for &index in meshes {
+                    let src = &data.materials[data.meshes[index as usize].material as usize];
+                    model.parts[index as usize].1 = own_material(r, &model.textures, src, shade).map_err(|e| format!("{path} {name}: {e}"))?;
+                }
+                continue;
+            }
             let mut upload = |suffix: &str| -> Result<TextureId, String> {
                 let file = format!("{root}/{name}_{suffix}.png");
                 // Keep linear maps at authored resolution. No sRGB filtering.
@@ -101,14 +132,11 @@ impl Assets {
             };
             let mat = match surface {
                 Surface::Solid(color) => r.create_material(&MaterialDesc { color, texture: None, unlit: false }),
-                Surface::Color => {
-                    let texture = Some(upload("color")?);
-                    r.create_material(&MaterialDesc { color: [1.0; 4], texture, unlit: false })
-                }
-                Surface::Fiber => {
+                Surface::Eye => {
                     let texture = upload("color")?;
-                    r.create_fiber_material(texture)
+                    r.create_eye_material([1.0; 4], Some(texture))
                 }
+                Surface::Own(_) => unreachable!("handled above"),
                 Surface::Skin(color) => {
                     let texture = upload("color")?;
                     let normal = upload("normal")?;
@@ -286,5 +314,38 @@ impl Assets {
                 None
             }
         }
+    }
+}
+
+/// A material from an embedded glTF material (`src`, whose texture
+/// indices point into `textures`), shaded as `shade`. Missing maps are
+/// flat (normal), from the factors (ORM) or white (color).
+fn own_material(r: &mut Renderer, textures: &[TextureId], src: &atlas::asset::MaterialData, shade: Shade) -> Result<atlas::render::MaterialId, String> {
+    fn e(err: impl ToString) -> String {
+        err.to_string()
+    }
+    let tex = |t: Option<u32>| t.map(|t| textures[t as usize]);
+    let color = src.base_color;
+    let normal = match tex(src.normal) {
+        Some(t) => t,
+        None => r.flat_normal().map_err(e)?,
+    };
+    let orm = match tex(src.orm) {
+        Some(t) => t,
+        None => r.uniform_orm(1.0, src.roughness, src.metallic).map_err(e)?,
+    };
+    // Skin shading needs a texture: white stands in.
+    let texture = tex(src.texture);
+    let textured = |r: &mut Renderer| match texture {
+        Some(t) => Ok(t),
+        None => r.create_texture(1, 1, &[255; 4], "white").map_err(e),
+    };
+    match shade {
+        Shade::Skin => {
+            let t = textured(r)?;
+            r.create_skin_material(color, t, normal, orm).map_err(e)
+        }
+        Shade::Eye => r.create_eye_material(color, texture).map_err(e),
+        Shade::Pbr => r.create_pbr_material(&MaterialDesc { color, texture, unlit: false }, normal, orm).map_err(e),
     }
 }

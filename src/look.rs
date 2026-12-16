@@ -1,10 +1,10 @@
-//! The player's look: hair color and skin tone, chosen in the character
-//! screen and kept in the user data folder (`look.cfg`).
+//! The player's look: character (V8 or Mira), hair style, beard, hair
+//! color and skin tone, chosen in the character screen and kept in the
+//! user data folder (`look.cfg`).
 //!
-//! Colors are material variants made once at startup. The hair texture is
-//! turned into a neutral gray (its strand detail kept) and dyed through the
-//! material color; skin tones scale the skin material's color. The first
-//! entry of each palette is the authored look.
+//! Hair and beards are grown by the game (`character::groom`) in the
+//! chosen color. Skin tones are material variants made once at startup
+//! that scale the skin material's color; the first is the authored look.
 
 use std::path::Path;
 
@@ -18,8 +18,22 @@ use crate::assets::Assets;
 const ROOT: &str = "custom/block09";
 /// Skin color multiplier the hero is authored with.
 const SKIN_BASE: [f32; 3] = [0.71, 0.62, 0.55];
-/// Alpha below which a hair texel is cut out (matches the renderer).
-const FIBER_CLIP: f32 = 0.32;
+/// Mean linear albedo of the hero's authored (natural) hair.
+const NATURAL_HAIR: [f32; 3] = [0.0115, 0.0074, 0.0051];
+
+/// Player characters; ids are saved and are the text keys of their names.
+/// The first is the default (V8, the hero); Mira comes from the character
+/// lab with her own authored hair and clothes.
+pub const CHARACTERS: &[&str] = &["v8", "mira"];
+/// Index of the hero in [`CHARACTERS`].
+pub const HERO: usize = 0;
+/// Index of the character-lab woman in [`CHARACTERS`].
+pub const MIRA: usize = 1;
+/// Hair styles grown in game (`character::groom`); ids are saved and are
+/// the text keys of their names. The first is the default.
+pub const HAIR_STYLES: &[&str] = &["crop", "buzz", "slick", "long", "bald"];
+/// Beards grown in game; the first is the default.
+pub const BEARDS: &[&str] = &["none", "stubble", "short", "full", "goatee"];
 
 pub struct Swatch {
     /// Stable id (saved), and the text key of its name.
@@ -56,18 +70,47 @@ pub const SKIN: &[Swatch] = &[
     sw("deep", [0.30, 0.21, 0.15]),
 ];
 
-/// Indices into [`HAIR`] and [`SKIN`].
+/// Indices into [`HAIR`], [`SKIN`], [`HAIR_STYLES`] and [`BEARDS`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Look {
+    pub character: usize,
     pub hair: usize,
     pub skin: usize,
+    pub style: usize,
+    pub beard: usize,
+}
+
+impl Look {
+    pub fn character_id(&self) -> &'static str {
+        CHARACTERS[self.character.min(CHARACTERS.len() - 1)]
+    }
+
+    pub fn style_id(&self) -> &'static str {
+        HAIR_STYLES[self.style.min(HAIR_STYLES.len() - 1)]
+    }
+
+    pub fn beard_id(&self) -> &'static str {
+        BEARDS[self.beard.min(BEARDS.len() - 1)]
+    }
+
+    /// Mean linear albedo of the hair color.
+    pub fn hair_color(&self) -> [f32; 3] {
+        HAIR[self.hair.min(HAIR.len() - 1)].color.unwrap_or(NATURAL_HAIR)
+    }
 }
 
 impl Look {
     pub fn load(path: &Path) -> Self {
         let find = |list: &[Swatch], id: Option<&str>| id.and_then(|id| list.iter().position(|s| s.id == id)).unwrap_or(0);
+        let find_id = |list: &[&str], id: Option<&str>| id.and_then(|id| list.iter().position(|s| *s == id)).unwrap_or(0);
         match Config::load(path) {
-            Ok(Some(c)) => Self { hair: find(HAIR, c.get_str("hair_color")), skin: find(SKIN, c.get_str("skin_tone")) },
+            Ok(Some(c)) => Self {
+                character: find_id(CHARACTERS, c.get_str("character")),
+                hair: find(HAIR, c.get_str("hair_color")),
+                skin: find(SKIN, c.get_str("skin_tone")),
+                style: find_id(HAIR_STYLES, c.get_str("hair_style")),
+                beard: find_id(BEARDS, c.get_str("beard")),
+            },
             Ok(None) => Self::default(),
             Err(e) => {
                 warn!("{}: {e}", path.display());
@@ -80,17 +123,21 @@ impl Look {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let text = format!("hair_color = {}\nskin_tone = {}\n", HAIR[self.hair].id, SKIN[self.skin].id);
+        let text = format!(
+            "character = {}\nhair_color = {}\nskin_tone = {}\nhair_style = {}\nbeard = {}\n",
+            self.character_id(),
+            HAIR[self.hair].id,
+            SKIN[self.skin].id,
+            self.style_id(),
+            self.beard_id()
+        );
         std::fs::write(path, text)
     }
 }
 
-/// The player's material variants and the model parts they go on.
+/// The player's skin material variants and the model parts they go on.
 pub struct Wardrobe {
-    hair_parts: Vec<usize>,
     skin_parts: Vec<(usize, usize)>,
-    /// Per [`HAIR`] entry.
-    hair: Vec<MaterialId>,
     /// Per [`SKIN`] entry, one material per skin surface (face, body).
     skin: Vec<Vec<MaterialId>>,
 }
@@ -112,22 +159,8 @@ impl Wardrobe {
             let node = model.node(name).ok_or_else(|| format!("no `{name}` part"))?;
             Ok(model.nodes[node].meshes.iter().map(|&m| m as usize).collect())
         };
-        let hair_parts = parts("hair")?;
         let surfaces = ["face", "body"];
         let skin_parts: Vec<(usize, usize)> = surfaces.iter().enumerate().map(|(i, s)| parts(s).map(|p| p.into_iter().map(move |p| (i, p)))).collect::<Result<Vec<_>, _>>()?.into_iter().flatten().collect();
-
-        // Hair: dye a neutral copy of the authored texture.
-        let (mut pixels, w, h) = assets.image(&format!("{ROOT}/hair_color.png"), 2048)?;
-        let mean = neutralize(&mut pixels);
-        let gray = r.create_texture(w, h, &pixels, "hair_neutral").map_err(text)?;
-        let natural_hair = model.parts[hair_parts[0]].1;
-        let mut hair = Vec::new();
-        for s in HAIR {
-            hair.push(match s.color {
-                None => natural_hair,
-                Some(c) => r.create_tinted_fiber_material(gray, [c[0] / mean, c[1] / mean, c[2] / mean, 1.0]).map_err(text)?,
-            });
-        }
 
         // Skin: the same maps under another color.
         let mut maps: Vec<[TextureId; 3]> = Vec::new();
@@ -150,16 +183,13 @@ impl Wardrobe {
             }
             skin.push(per);
         }
-        info!("character look: {} hair colors, {} skin tones", HAIR.len(), SKIN.len());
-        Ok(Self { hair_parts, skin_parts, hair, skin })
+        info!("character look: {} hair styles, {} beards, {} hair colors, {} skin tones", HAIR_STYLES.len(), BEARDS.len(), HAIR.len(), SKIN.len());
+        Ok(Self { skin_parts, skin })
     }
 
-    /// Puts the look's materials on the model. Characters made from the
-    /// model afterwards wear it.
+    /// Puts the look's skin on the model (hair is grown separately).
+    /// Characters made from the model afterwards wear it.
     pub fn apply(&self, model: &mut Model, look: Look) {
-        for &p in &self.hair_parts {
-            model.parts[p].1 = self.hair[look.hair.min(self.hair.len() - 1)];
-        }
         let skin = &self.skin[look.skin.min(self.skin.len() - 1)];
         for &(surface, p) in &self.skin_parts {
             model.parts[p].1 = skin[surface];
@@ -192,41 +222,9 @@ fn to_srgb(c: [f32; 3], gain: f32) -> [u8; 3] {
     c.map(|v| (linear_to_srgb(v * gain) * 255.0).round() as u8)
 }
 
-fn srgb_to_linear(v: f32) -> f32 {
-    if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
-}
-
 fn linear_to_srgb(v: f32) -> f32 {
     let v = v.clamp(0.0, 1.0);
     if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 }
-}
-
-/// Rewrites sRGB `rgba` as gray with the same relative brightness, the
-/// brightest 1% of the visible strands at white. Returns the mean linear
-/// gray of the visible texels.
-fn neutralize(rgba: &mut [u8]) -> f32 {
-    let lum = |p: &[u8; 4]| {
-        let [r, g, b] = [p[0], p[1], p[2]].map(|c| srgb_to_linear(c as f32 / 255.0));
-        0.2126 * r + 0.7152 * g + 0.0722 * b
-    };
-    let visible = |p: &[u8; 4]| p[3] as f32 / 255.0 >= FIBER_CLIP;
-    let mut l: Vec<f32> = rgba.as_chunks::<4>().0.iter().filter(|p| visible(p)).map(lum).collect();
-    if l.is_empty() {
-        return 1.0;
-    }
-    l.sort_by(f32::total_cmp);
-    let top = l[((l.len() - 1) as f32 * 0.99).round() as usize].max(1e-4);
-    let (mut sum, mut n) = (0.0, 0);
-    for p in rgba.as_chunks_mut::<4>().0 {
-        let g = (lum(p) / top).min(1.0);
-        if visible(p) {
-            sum += g;
-            n += 1;
-        }
-        let v = (linear_to_srgb(g) * 255.0).round() as u8;
-        p[..3].copy_from_slice(&[v, v, v]);
-    }
-    (sum / n as f32).max(1e-3)
 }
 
 #[cfg(test)]
@@ -234,24 +232,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn neutral_hair_keeps_detail_and_reports_its_mean() {
-        // Two visible texels (one twice as bright) and a cut-out one.
-        let dark = (linear_to_srgb(0.01) * 255.0).round() as u8;
-        let bright = (linear_to_srgb(0.02) * 255.0).round() as u8;
-        let mut px = vec![dark, dark, dark, 255, bright, bright, bright, 255, 200, 0, 0, 0];
-        let mean = neutralize(&mut px);
-        assert_eq!(&px[4..7], &[255, 255, 255], "brightest strands become white");
-        let half = srgb_to_linear(px[0] as f32 / 255.0);
-        assert!((half - 0.5).abs() < 0.05, "relative brightness kept: {half}");
-        assert!((mean - 0.75).abs() < 0.05, "mean of visible texels: {mean}");
-        assert_eq!(px[8], px[9], "gray everywhere");
-    }
-
-    #[test]
     fn look_round_trips_by_id() {
         let dir = std::env::temp_dir().join(format!("prison-look-{}", std::process::id()));
         let path = dir.join("look.cfg");
-        let look = Look { hair: HAIR.iter().position(|s| s.id == "ginger").unwrap(), skin: 3 };
+        let look = Look { character: 1, hair: HAIR.iter().position(|s| s.id == "ginger").unwrap(), skin: 3, style: 3, beard: 2 };
         look.save(&path).unwrap();
         assert_eq!(Look::load(&path), look);
         std::fs::write(&path, "hair_color = purple\n").unwrap();
@@ -267,6 +251,15 @@ mod tests {
         }
         for s in SKIN {
             assert!(en.get(&format!("look.skin.{}", s.id)).is_some(), "look.skin.{}", s.id);
+        }
+        for id in CHARACTERS {
+            assert!(en.get(&format!("look.character.{id}")).is_some(), "look.character.{id}");
+        }
+        for id in HAIR_STYLES {
+            assert!(en.get(&format!("look.style.{id}")).is_some(), "look.style.{id}");
+        }
+        for id in BEARDS {
+            assert!(en.get(&format!("look.beard.{id}")).is_some(), "look.beard.{id}");
         }
     }
 }

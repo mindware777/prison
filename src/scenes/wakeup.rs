@@ -4,7 +4,7 @@
 //! four are seen, roll call: the cell door slides open.
 
 use atlas::math::{DVec3, Mat4, Vec2, Vec3};
-use atlas::render::{Camera, DrawParams, Environment, Renderer};
+use atlas::render::{Camera, DrawParams, Environment, Renderer, Sh9};
 use std::borrow::Cow;
 
 use atlas::audio::{Audio, Listener, PlayParams, Spatial, Voice};
@@ -218,6 +218,15 @@ fn intro_camera(t: f32) -> (Vec3, Vec3) {
     (eye, target)
 }
 
+/// Where a rig's hips rest in the seated clip (zero origin, facing +Z).
+fn measure_seat(r: &mut Renderer, rigs: &[Rig], lib: &Library, rig: usize) -> Vec3 {
+    let mut probe = Character::new(r, rigs, lib, rig, Vec3::ZERO, 0.0, Clip::Lib(Motion::IdleSitting)).expect("probe");
+    probe.update(rigs, lib, 0.0);
+    let offset = probe.hips(rigs).unwrap_or(Vec3::new(0.0, 0.5, -0.3));
+    probe.dispose(r);
+    offset
+}
+
 impl World {
     pub fn new(level: Level, areas: crate::areas::Areas, rigs: Vec<Rig>, lib: Library, sfx: Sfx, r: &mut Renderer) -> Self {
         // Minimap shapes from the level layout.
@@ -232,18 +241,18 @@ impl World {
             minimap.rects.push((c.min, c.max, 1));
         }
         // Measure where the hips sit in the seated clip.
-        let mut measure = |rig| {
-            let mut probe = Character::new(r, &rigs, &lib, rig, Vec3::ZERO, 0.0, Clip::Lib(Motion::IdleSitting)).expect("probe");
-            probe.update(&rigs, &lib, 0.0);
-            let offset = probe.hips(&rigs).unwrap_or(Vec3::new(0.0, 0.5, -0.3));
-            probe.dispose(r);
-            offset
-        };
-        let seat_offset = measure(RIG_PLAYER);
-        let inmate_offset = measure(RIG_INMATE);
+        let seat_offset = measure_seat(r, &rigs, &lib, RIG_PLAYER);
+        let inmate_offset = measure_seat(r, &rigs, &lib, RIG_INMATE);
         atlas::info!("seated hips offset {seat_offset:?}");
         minimap.label = "BLOCK 09";
         Self { level, rigs, lib, minimap, sfx, seat_offset, inmate_offset, areas }
+    }
+
+    /// Re-measures the seated hip offset after the player rig was replaced
+    /// (the character screen can switch between the hero and Mira).
+    pub fn refresh_seat(&mut self, r: &mut Renderer) {
+        self.seat_offset = measure_seat(r, &self.rigs, &self.lib, RIG_PLAYER);
+        atlas::info!("seated hips offset {seat_offset:?}", seat_offset = self.seat_offset);
     }
 
     /// Feet origin putting the seated hips at `hips`, facing `yaw`.
@@ -1040,13 +1049,19 @@ impl WakeUp {
 
 /// Morning light through the south windows; interiors default to shade.
 pub fn morning(sun_dir: Vec3) -> Environment {
+    let (ambient_sky, ambient_ground) = (Vec3::new(0.19, 0.22, 0.29), Vec3::new(0.106, 0.089, 0.075));
+    // Directional ambient: sunlight bounced off the floor by the windows
+    // fills the side of a face or body turned toward them, warm.
+    let mut sh = Sh9::gradient(ambient_sky, ambient_ground);
+    let window = Vec3::new(sun_dir.x, 0.15, sun_dir.z).normalize_or_zero();
+    sh.add_light(window, Vec3::new(0.12, 0.085, 0.055));
     Environment {
         sun_dir,
         sun_color: Vec3::new(1.0, 0.67, 0.38) * 8.0,
         sky_zenith: Vec3::new(0.18, 0.36, 0.78),
         sky_horizon: Vec3::new(0.95, 0.85, 0.7),
-        ambient_sky: Vec3::new(0.19, 0.22, 0.29),
-        ambient_ground: Vec3::new(0.106, 0.089, 0.075),
+        ambient_sky,
+        ambient_ground,
         fog_color: Vec3::new(0.53, 0.44, 0.33),
         // Light haze: the whole compound is out there now (was 0.018 when
         // the yard wall ended the world).
@@ -1056,5 +1071,6 @@ pub fn morning(sun_dir: Vec3) -> Environment {
         shadow_extent: 12.0,
         shadow_center: None,
         shadow_fallback: 0.0,
+        irradiance: Some(sh),
     }
 }

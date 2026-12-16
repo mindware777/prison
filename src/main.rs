@@ -56,7 +56,7 @@ use assets::Assets;
 use character::{Library, Rig, Skeleton};
 use hud::{ACCENT, DIM, Fonts, Ui};
 use options::{Menu, Options};
-use look::{Look, Wardrobe};
+use look::{CHARACTERS, HERO, Look, MIRA, Wardrobe};
 use scenes::creator::{Creator, Event as CreatorEvent};
 use scenes::wakeup::{RIG_GUARD, RIG_INMATE, RIG_PLAYER, WakeUp, World};
 use scenes::{PlayScene, SCENES};
@@ -71,7 +71,7 @@ enum Active {
     WakeUp(Box<WakeUp>),
     Play(Box<PlayScene>),
     End(f32),
-    /// Character screen (hair color, skin tone).
+    /// Character screen (avatar, hairstyle, beard, hair color, skin tone).
     Creator(Box<Creator>),
 }
 
@@ -94,8 +94,14 @@ struct Prison {
     sim: Sim,
     sim_overlay: bool,
     story: Story,
-    /// The player's hair color and skin tone, and where they are kept.
+    /// The player's character and look, and where they are kept.
     look: Look,
+    /// The look the player model wears now (a preview while customizing).
+    worn: Look,
+    /// The other player character's rig while two are available (the hero
+    /// and Mira); swapped with `world.rigs[RIG_PLAYER]` by the character
+    /// screen.
+    alt_rig: Option<Rig>,
     look_path: Option<PathBuf>,
     /// Material variants for the look (`None`: the fallback player model).
     wardrobe: Option<Wardrobe>,
@@ -210,14 +216,35 @@ impl Game for Prison {
         let e_data_dir = e.data_dir();
         let r = e.renderer();
         let lib = Library::load(r, &assets)?;
-        let mut rigs = Vec::new();
-        rigs.push(character::player_rig(r, &assets, &lib)?);
-        let wardrobe = Wardrobe::new(r, &assets, &rigs[RIG_PLAYER].model);
         let look_path = e_data_dir.as_ref().map(|d| d.join("look.cfg"));
-        let look = look_path.as_deref().map(Look::load).unwrap_or_default();
-        if let Some(w) = &wardrobe {
-            w.apply(&mut rigs[RIG_PLAYER].model, look);
+        let mut look = look_path.as_deref().map(Look::load).unwrap_or_default();
+        // Debug: PRISON_AVATAR=female previews the character-lab woman.
+        if std::env::var("PRISON_AVATAR").is_ok_and(|v| v == "female") {
+            look.character = MIRA;
         }
+        let hero = character::player_rig(r, &assets, &lib, "v8")?;
+        let wardrobe = Wardrobe::new(r, &assets, &hero.model);
+        let other = match character::player_rig(r, &assets, &lib, "mira") {
+            Ok(rig) => Some(rig),
+            Err(error) => {
+                atlas::warn!("character-lab woman unavailable: {error}");
+                None
+            }
+        };
+        let (player, alt_rig) = if look.character == MIRA {
+            match other {
+                Some(mira) => (mira, Some(hero)),
+                None => {
+                    look.character = HERO;
+                    (hero, None)
+                }
+            }
+        } else {
+            (hero, other)
+        };
+        let mut rigs = Vec::new();
+        rigs.push(player);
+        dress(r, &mut rigs[RIG_PLAYER], wardrobe.as_ref(), look, None);
         let (inmate, inmate_lod) = character::load_inmate_lod(r, &assets, [0.9, 0.42, 0.12], "inmate")?;
         rigs.push(Rig::new(inmate, &lib, Skeleton::Biped, 1.72));
         rigs[RIG_INMATE].lod = inmate_lod;
@@ -246,6 +273,8 @@ impl Game for Prison {
             timescale: std::env::var("PRISON_TIMESCALE").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0),
             story: Story::default(),
             look,
+            worn: look,
+            alt_rig,
             look_path,
             wardrobe,
             baked: false,
@@ -260,10 +289,14 @@ impl Game for Prison {
         // Debug: PRISON_FXAA=0 turns anti-aliasing off (to compare edges);
         // PRISON_POST=0 turns bloom and the film grade off.
         let off = |name: &str| std::env::var(name).is_ok_and(|v| v == "0");
-        if off("PRISON_FXAA") || off("PRISON_POST") {
+        // PRISON_SSAO=0 turns ambient occlusion off.
+        if off("PRISON_FXAA") || off("PRISON_POST") || off("PRISON_SSAO") {
             let r = e.renderer();
             let mut q = *r.quality();
             q.fxaa &= !off("PRISON_FXAA");
+            if off("PRISON_SSAO") {
+                q.ssao = 0.0;
+            }
             if off("PRISON_POST") {
                 (q.bloom, q.grade) = (0.0, 0.0);
             }
@@ -273,7 +306,13 @@ impl Game for Prison {
         if let Some(c) = video::config() {
             game.recorder = Some(video::Recorder::start(e, c));
             game.hud = c.hud;
-            game.go(e, c.first.min(SCENES.len() - 1));
+            // Debug: PRISON_PORTRAIT=1 records the character screen (a lit
+            // face close-up) instead of the scenes.
+            if env_flag("PRISON_PORTRAIT") {
+                game.open_creator(e);
+            } else {
+                game.go(e, c.first.min(SCENES.len() - 1));
+            }
             return Ok(game);
         }
         if let Some(i) = start {
@@ -355,6 +394,7 @@ impl Game for Prison {
             let shot = match self.active {
                 Active::WakeUp(_) | Active::Play(_) => video::Shot::Scene(self.index),
                 Active::End(_) => video::Shot::End,
+                Active::Creator(_) => video::Shot::Portrait,
                 _ => video::Shot::None,
             };
             rec.frame(e, shot);
@@ -424,6 +464,25 @@ impl Game for Prison {
 }
 
 /// Slow drift across the hall behind title cards.
+/// Puts a look on the player model: skin tone through the wardrobe, hair
+/// and beard grown in game. Hair regrows only when it changed from `worn`.
+fn dress(r: &mut atlas::render::Renderer, rig: &mut Rig, wardrobe: Option<&Wardrobe>, look: Look, worn: Option<Look>) {
+    // Mira carries her own materials and authored hair; the hero's look
+    // options do not apply to her yet.
+    if look.character != HERO {
+        return;
+    }
+    if let Some(w) = wardrobe {
+        w.apply(&mut rig.model, look);
+    }
+    let hair = |l: Look| (l.style, l.beard, l.hair);
+    if worn.is_none_or(|old| hair(old) != hair(look))
+        && let Err(err) = rig.set_groom(r, look.style_id(), look.beard_id(), look.hair_color())
+    {
+        atlas::warn!("hair: {err}");
+    }
+}
+
 fn title_backdrop(e: &mut Engine, w: &World) {
     use atlas::math::{DVec3, Vec3};
     let t = e.elapsed() as f32;
@@ -533,13 +592,17 @@ impl Prison {
         }
     }
 
+    fn characters(&self) -> usize {
+        if self.alt_rig.is_some() { CHARACTERS.len() } else { 1 }
+    }
+
     fn open_creator(&mut self, e: &mut Engine) {
-        if self.wardrobe.is_none() {
+        if self.wardrobe.is_none() && self.world.rigs[RIG_PLAYER].head.is_none() && self.alt_rig.is_none() {
             atlas::warn!("character screen: the player model has no look variants");
             return;
         }
         self.drop_scene(e);
-        match Creator::new(&self.world, e.renderer(), self.look) {
+        match Creator::new(&self.world, e.renderer(), self.look, self.characters()) {
             Ok(c) => {
                 self.overlay = None;
                 self.active = Active::Creator(Box::new(c));
@@ -548,8 +611,22 @@ impl Prison {
         }
     }
 
+    /// Swaps the active player rig for the chosen character (when both are
+    /// available) and updates the seated offset for the new body.
+    fn use_character(&mut self, e: &mut Engine, character: usize) {
+        if character == self.worn.character {
+            return;
+        }
+        if let Some(alt) = &mut self.alt_rig {
+            std::mem::swap(&mut self.world.rigs[RIG_PLAYER], alt);
+            self.world.refresh_seat(e.renderer());
+        }
+    }
+
     fn creator_event(&mut self, e: &mut Engine, event: CreatorEvent) {
-        let (Some(w), Active::Creator(c)) = (&self.wardrobe, &mut self.active) else { return };
+        if !matches!(self.active, Active::Creator(_)) {
+            return;
+        }
         let show = match event {
             CreatorEvent::None => return,
             CreatorEvent::Preview(look) => look,
@@ -564,14 +641,24 @@ impl Prison {
                 return;
             }
             CreatorEvent::Back => {
-                w.apply(&mut self.world.rigs[RIG_PLAYER].model, self.look);
+                let old = self.worn;
+                let changed = old.character != self.look.character;
+                self.use_character(e, self.look.character);
+                self.worn = self.look;
+                dress(e.renderer(), &mut self.world.rigs[RIG_PLAYER], self.wardrobe.as_ref(), self.look, if changed { None } else { Some(old) });
                 self.back_to_title(e);
                 self.overlay = Some(Overlay::Main(Menu { sel: MAIN_CHARACTER, ..Menu::new(MAIN_ITEMS) }));
                 return;
             }
         };
-        w.apply(&mut self.world.rigs[RIG_PLAYER].model, show);
-        if let Err(err) = c.refit(&self.world, e.renderer()) {
+        let changed = show.character != self.worn.character;
+        self.use_character(e, show.character);
+        let worn = if changed { None } else { Some(self.worn) };
+        self.worn = show;
+        dress(e.renderer(), &mut self.world.rigs[RIG_PLAYER], self.wardrobe.as_ref(), show, worn);
+        if let Active::Creator(c) = &mut self.active
+            && let Err(err) = c.refit(&self.world, e.renderer())
+        {
             atlas::error!("character screen: {err}");
         }
     }

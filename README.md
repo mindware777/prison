@@ -17,7 +17,7 @@ cargo run --release           # builds the ../atlas engine as a path dependency
 | Key | Action |
 |---|---|
 | `↑ ↓` · `Enter` | Menu (title: Start / Character / Options / Quit) |
-| Character screen | `← →` color · `↑ ↓` item (hair color / skin tone) · `Q E` turn · `Z` face/full body · `Enter` apply · `Esc` back. The choice is saved to `look.cfg` in the user data folder and used in every scene |
+| Character screen | `← →` choice · `↑ ↓` item (avatar V8 / Mira, hairstyle, beard, hair color, skin tone) · `Q E` turn · `Z` face/full body · `Enter` apply · `Esc` back. The choice is saved to `look.cfg` in the user data folder and used in every scene |
 | `N` / `B` / `R` | Next scene / previous scene / restart |
 | `1` `2` `3` or `↑ ↓` + `Enter` | Dialogue choices |
 | `Space` | Skip the intro |

@@ -609,8 +609,14 @@ impl Play {
         if punch && self.control && self.player_goal.is_none() && self.ask.is_none() && let Some(b) = self.bodies.first_mut() {
             b.attack();
         }
-        for b in self.bodies.iter_mut().filter(|b| b.visible) {
+        let player = self.bodies.first().map(|b| b.ch.pos);
+        for (i, b) in self.bodies.iter_mut().enumerate().filter(|(_, b)| b.visible) {
             b.ch.update(&w.rigs, &w.lib, dt);
+            // Bystanders turn their heads to the player walking close by.
+            if i > 0 && let Some(p) = player {
+                let near = 1.0 - atlas::math::smoothstep(2.0, 4.5, b.ch.pos.distance(p));
+                b.ch.look_at(&w.rigs, p + Vec3::new(0.0, 1.6, 0.0), 0.7 * near, dt);
+            }
             b.ch.update_cloth(e.renderer(), &w.rigs, dt);
         }
         self.aim_punches(w);
@@ -1417,6 +1423,7 @@ pub fn night(sun_dir: Vec3) -> Environment {
     e.sky_horizon = Vec3::new(0.03, 0.04, 0.08);
     e.ambient_sky = Vec3::new(0.05, 0.06, 0.1);
     e.ambient_ground = Vec3::new(0.03, 0.03, 0.04);
+    e.irradiance = None;
     e.fog_color = Vec3::new(0.02, 0.025, 0.05);
     e.exposure = 2.2;
     e

@@ -2,7 +2,9 @@
 //! KinemIQ (UE mannequin) clips, and a crossfading animator.
 
 mod avatar;
+pub mod groom;
 mod hem;
+mod spring;
 pub mod strike;
 pub use hem::{enabled as cloth_enabled, set_enabled as set_cloth_enabled};
 pub use avatar::player_rig;
@@ -240,6 +242,8 @@ pub enum Skeleton {
 /// A character model plus how library motions map onto it.
 pub struct Rig {
     pub model: Model,
+    /// Intended height in metres (the model is scaled to it).
+    pub height: f32,
     /// Simplified copies for the near and far tiers (same nodes: poses fit
     /// all of them), finest first.
     pub lod: Vec<Model>,
@@ -259,12 +263,38 @@ pub struct Rig {
     /// Far-tier poses: the coarsest LOD frozen at a few frames per looping
     /// clip, shared by every distant body playing that clip (instanced).
     far: RefCell<HashMap<FarKey, BakedPose>>,
+    /// Swinging joints (hair), see [`spring`].
+    springs: Vec<spring::Joint>,
+    /// Blend shapes that close the eyes (`blink`, or ARKit's
+    /// `eyeBlink_L` / `eyeBlink_R`).
+    blink: Vec<String>,
+    /// The head measured for growing hair ([`groom`]), when the avatar
+    /// grows its own.
+    pub head: Option<groom::Head>,
+    /// Grown hair and beard cards (same nodes as `model`), and how many
+    /// times they were regrown: characters re-create their instances when
+    /// it changes.
+    groom: Vec<Model>,
+    groom_gen: u32,
 }
+
+/// Blend shape names that close one or both eyes.
+const BLINK_SHAPES: [&str; 5] = ["blink", "Blink", "eyeBlink_L", "eyeBlink_R", "eyesClosed"];
 
 /// A clip and a frame of it (see [`FAR_FPS`]).
 type FarKey = (Clip, u16);
 
 impl Rig {
+    /// Regrows hair and beard for a look ([`crate::look::HAIR_STYLES`],
+    /// [`crate::look::BEARDS`]). Without a measured head this does nothing.
+    pub fn set_groom(&mut self, r: &mut Renderer, style: &str, beard: &str, color: [f32; 3]) -> Result<(), String> {
+        let Some(head) = &self.head else { return Ok(()) };
+        let grown = head.build(r, style, beard, color)?;
+        groom::dispose(r, std::mem::replace(&mut self.groom, grown));
+        self.groom_gen += 1;
+        Ok(())
+    }
+
     /// Has a TinyNeDO hem binding (see [`cloth_enabled`]).
     pub fn has_hem(&self) -> bool {
         self.hem.is_some()
@@ -303,8 +333,13 @@ impl Rig {
             Skeleton::Mixamo => UE_TO_MIXAMO,
         };
         let roles = table.iter().zip(&pairs).filter_map(|((role, _), (_, dst))| Some((*role, model.node(dst)?))).collect();
+        let springs = spring::find(&model);
+        let blink: Vec<String> = model.morph_names().into_iter().filter(|n| BLINK_SHAPES.contains(n)).map(str::to_owned).collect();
+        if !springs.is_empty() || !blink.is_empty() {
+            info!("rig {}: {} spring joints, blink shapes {:?}", model.name, springs.len(), blink);
+        }
         Self {
-            lod: Vec::new(), hem: None, gaze, scale: height / size, model, retarget, face, own, root, roles, far: RefCell::default() }
+            lod: Vec::new(), hem: None, height, gaze, scale: height / size, model, retarget, face, own, root, roles, far: RefCell::default(), springs, blink, head: None, groom: Vec::new(), groom_gen: 0 }
     }
 
     /// The node playing a UE mannequin role ("Head", "hand_r", ...).
@@ -372,7 +407,18 @@ pub struct Character {
     pub react: strike::Reaction,
     /// Hide meshes (e.g. a backpack) by part index.
     pub hidden: Vec<usize>,
+    springs: spring::Springs,
+    /// Eye blinks: seconds until the next one, and the phase of the
+    /// current one (0..1, `None` between blinks).
+    blink: (f32, Option<f32>),
+    /// Current head turn (yaw, pitch) of [`Character::look_at`].
+    gaze: (f32, f32),
+    /// Instances of the rig's grown hair, for the rig's `groom_gen`.
+    groom: (u32, Vec<SkinnedInstance>),
 }
+
+/// One blink lasts this long (seconds): a quick close, a slower open.
+const BLINK_TIME: f32 = 0.22;
 
 impl Character {
     pub fn new(r: &mut Renderer, rigs: &[Rig], lib: &Library, rig: usize, pos: Vec3, yaw: f32, clip: Clip) -> Result<Self, String> {
@@ -396,6 +442,10 @@ impl Character {
             far: None,
             react: strike::Reaction::default(),
             hidden: Vec::new(),
+            springs: spring::Springs::default(),
+            blink: (1.0 + (pos.x * 7.3 + pos.z * 3.1).rem_euclid(3.0), None),
+            gaze: (0.0, 0.0),
+            groom: (0, Vec::new()),
         })
     }
 
@@ -516,10 +566,65 @@ impl Character {
         self.pose.update_world(&rig.model);
     }
 
-    /// After animation, before submitting the skinned draw.
+    /// Turns the head (the neck and upper back a little) toward a world
+    /// point, eased, within a comfortable range; a point behind the
+    /// shoulder releases it. `weight` 0..1 blends it in. Call after
+    /// animation (each frame it's wanted), before [`Self::update_cloth`].
+    pub fn look_at(&mut self, rigs: &[Rig], target: Vec3, weight: f32, dt: f32) {
+        let rig = &rigs[self.rig];
+        let Some(head) = rig.gaze[2] else { return };
+        let eye = self.matrix(rigs).transform_point3(self.pose.world[head].translation());
+        let d = Quat::from_rotation_y(-self.yaw).rotate(target - eye);
+        let flat = (d.x * d.x + d.z * d.z).sqrt();
+        let (mut yaw, mut pitch) = (d.x.atan2(d.z), (-d.y).atan2(flat.max(1e-4)));
+        if yaw.abs() > 1.7 || weight <= 0.0 {
+            (yaw, pitch) = (0.0, 0.0);
+        }
+        let want = (yaw.clamp(-1.1, 1.1) * weight, pitch.clamp(-0.45, 0.5) * weight);
+        let k = 1.0 - (-6.0 * dt).exp();
+        self.gaze.0 += (want.0 - self.gaze.0) * k;
+        self.gaze.1 += (want.1 - self.gaze.1) * k;
+        self.look_offset(rigs, self.gaze.0, self.gaze.1);
+    }
+
+    /// After animation, before submitting the skinned draw: cloth, hair
+    /// springs and blinks.
     pub fn update_cloth(&mut self, r: &mut Renderer, rigs: &[Rig], dt: f32) {
         let matrix = self.matrix(rigs);
-        self.cloth.solve(r, &rigs[self.rig], &mut self.pose, matrix, dt);
+        let rig = &rigs[self.rig];
+        self.cloth.solve(r, rig, &mut self.pose, matrix, dt);
+        self.springs.solve(&rig.model, &rig.springs, &mut self.pose, matrix, dt);
+        if !rig.blink.is_empty() {
+            let closed = self.update_blink(dt);
+            for name in &rig.blink {
+                self.skinned.set_morph(name, closed);
+            }
+        }
+    }
+
+    /// Advances the blink timer; how closed the eyes are (0..1).
+    fn update_blink(&mut self, dt: f32) -> f32 {
+        let (wait, phase) = &mut self.blink;
+        match phase {
+            None => {
+                *wait -= dt;
+                if *wait <= 0.0 {
+                    *phase = Some(0.0);
+                }
+                0.0
+            }
+            Some(t) => {
+                *t += dt / BLINK_TIME;
+                if *t >= 1.0 {
+                    // Next one in 2..6 s, varied by where we are in time.
+                    *wait = 2.0 + (self.time * 12.9898 + self.pos.x).sin().abs() * 4.0;
+                    *phase = None;
+                    return 0.0;
+                }
+                let t = *t;
+                if t < 0.35 { t / 0.35 } else { 1.0 - (t - 0.35) / 0.65 }
+            }
+        }
     }
 
     pub fn matrix(&self, rigs: &[Rig]) -> Mat4 {
@@ -607,6 +712,22 @@ impl Character {
                 }
             }
         }
+        // Grown hair follows the head on every skinned tier (it has no LODs).
+        if self.groom.0 != rig.groom_gen {
+            for old in self.groom.1.drain(..) {
+                r.destroy_skinned(old);
+            }
+            match rig.groom.iter().map(|g| r.create_skinned(g)).collect::<Result<Vec<_>, _>>() {
+                Ok(grown) => self.groom = (rig.groom_gen, grown),
+                Err(e) => warn!("hair instances: {e}"),
+            }
+        }
+        if (0..=lods).any(wanted) {
+            let params = DrawParams { max_distance: skinned_end, ..tier_params(0, true) };
+            for (g, inst) in rig.groom.iter().zip(&mut self.groom.1) {
+                result = result.and(r.draw_skinned(g, inst, &self.pose, DVec3::ZERO, m, params));
+            }
+        }
         if let Err(e) = result {
             warn!("draw character: {e}");
         }
@@ -633,7 +754,7 @@ impl Character {
 
     pub fn dispose(self, r: &mut Renderer) {
         r.destroy_skinned(self.skinned);
-        for lod in self.skinned_lod {
+        for lod in self.skinned_lod.into_iter().chain(self.groom.1) {
             r.destroy_skinned(lod);
         }
     }
