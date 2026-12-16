@@ -39,6 +39,7 @@ mod sim_overlay;
 mod story;
 #[cfg(feature = "video")]
 mod video;
+mod voice;
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -229,6 +230,7 @@ impl Game for Prison {
         let level = level::build(r, &mut assets, &kit, compound, &props);
         let areas = areas::build(r, &kit, &props);
         let sfx = sfx::Sfx::load(&assets);
+        voice::init(&assets);
         let world = World::new(level, areas, rigs, lib, sfx, r);
         let start = std::env::var("PRISON_SCENE").ok().and_then(|s| s.parse::<usize>().ok());
         let mut game = Self {

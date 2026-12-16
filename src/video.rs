@@ -109,6 +109,7 @@ impl Recorder {
             warn!("video: this swapchain can't be copied; nothing will be written");
         }
         info!("video: recording to {} at {} fps", c.dir.display(), c.fps);
+        let _ = std::fs::remove_file(c.dir.join("voice_cues.tsv"));
         Recorder { fps: c.fps, crf: c.crf, dir: c.dir.clone(), drawn: Shot::None, enc: None, end_frames: 0, total: 0 }
     }
 

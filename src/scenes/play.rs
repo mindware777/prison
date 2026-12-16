@@ -152,6 +152,7 @@ struct Line {
     speaker: &'static str,
     text: Cow<'static, str>,
     thought: bool,
+    voiced: bool,
 }
 
 struct Ask {
@@ -337,21 +338,24 @@ impl Play {
     pub fn say(&mut self, speaker: &'static str, text: impl Into<Cow<'static, str>>, dur: f32) {
         let start = self.last_line_end() + 0.15;
         let text = text.into();
+        let dur = dur.max(crate::voice::duration(&text) + 0.2);
         atlas::info!("line: {speaker}: {text}");
-        self.lines.push(Line { start, dur, speaker, text, thought: false });
+        self.lines.push(Line { start, dur, speaker, text, thought: false, voiced: false });
     }
 
     pub fn think(&mut self, text: &'static str, dur: f32) {
         let start = self.last_line_end() + 0.15;
+        let dur = dur.max(crate::voice::duration(text) + 0.2);
         atlas::info!("line: ({text})");
-        self.lines.push(Line { start, dur, speaker: "", text: text.into(), thought: true });
+        self.lines.push(Line { start, dur, speaker: "", text: text.into(), thought: true, voiced: false });
     }
 
     /// A line right now, regardless of the queue (barks, interruptions).
     pub fn shout(&mut self, speaker: &'static str, text: impl Into<Cow<'static, str>>, dur: f32) {
         let text = text.into();
+        let dur = dur.max(crate::voice::duration(&text) + 0.2);
         atlas::info!("line! {speaker}: {text}");
-        self.lines.push(Line { start: self.t, dur, speaker, text, thought: false });
+        self.lines.push(Line { start: self.t, dur, speaker, text, thought: false, voiced: false });
     }
 
     /// Lines still to be shown.
@@ -472,6 +476,7 @@ impl Play {
             b.ch.update(&w.rigs, &w.lib, dt);
             b.ch.update_cloth(e.renderer(), &w.rigs, dt);
         }
+        self.voice_lines(e);
         for b in &self.bodies {
             if let Some(id) = b.agent {
                 sim.sync(id, b.ch.pos, b.ch.yaw);
@@ -481,6 +486,15 @@ impl Play {
         self.suspicion += (s - self.suspicion) * (dt * 3.0).min(1.0);
         story.suspicion = s;
         self.camera(e, w, dt);
+    }
+
+    fn voice_lines(&mut self, e: &mut Engine) {
+        for line in &mut self.lines {
+            if !line.voiced && self.t >= line.start {
+                line.voiced = true;
+                crate::voice::trigger(e, self.index + 1, line.start, &line.text);
+            }
+        }
     }
 
     fn hear(&mut self, sim: &mut Sim) {
@@ -1025,7 +1039,7 @@ impl Play {
     }
 
     pub fn auto_done_wait(&self) -> f32 {
-        self.done_t
+        if self.busy() { 0.0 } else { self.done_t }
     }
 }
 

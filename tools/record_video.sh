@@ -38,4 +38,7 @@ DISPLAY=":$DISPLAY_NUM" PRISON_VIDEO="$OUT" PRISON_VIDEO_FPS="$FPS" PRISON_VIDEO
     PRISON_VIDEO_SCENES="$SCENES" PRISON_VIDEO_HUD="$HUD" \
     ./target/video/release/prison 2>&1 | tee "$OUT/game.log" | grep --line-buffered -E "video:|scene →|ERROR|panicked" || true
 echo "done in $(( $(date +%s) - start )) s:"
+if [ -f "$OUT/voice_cues.tsv" ] && [ "${VOICE:-1}" != "0" ]; then
+    python3 tools/mux_voice.py "$OUT" --replace
+fi
 ls -la "$OUT"/*.mp4 2>/dev/null || echo "no video written; see $OUT/game.log"

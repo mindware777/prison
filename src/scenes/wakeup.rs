@@ -83,6 +83,7 @@ struct Line {
     speaker: &'static str,
     text: Cow<'static, str>,
     thought: bool,
+    voiced: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -306,11 +307,16 @@ impl WakeUp {
             ch.update(&w.rigs, &w.lib, i as f32 * 0.37);
         }
 
+        let wake = tr("s1.wake");
+        let ten = tr("s1.ten_minutes");
         let lines = vec![
-            Line { start: 0.8, dur: 2.2, speaker: "", text: tr("s1.sfx.door").into(), thought: false },
-            Line { start: 2.0, dur: 3.4, speaker: tr("speaker.guard"), text: tr("s1.wake").into(), thought: false },
-            Line { start: BLACK_END + 3.0, dur: 3.2, speaker: tr("speaker.guard"), text: tr("s1.ten_minutes").into(), thought: false },
+            Line { start: 0.8, dur: 2.2, speaker: "", text: tr("s1.sfx.door").into(), thought: false, voiced: false },
+            Line { start: 2.0, dur: 3.4f32.max(crate::voice::duration(wake) + 0.2), speaker: tr("speaker.guard"), text: wake.into(), thought: false, voiced: false },
+            Line { start: BLACK_END + 3.0, dur: 3.2f32.max(crate::voice::duration(ten) + 0.2), speaker: tr("speaker.guard"), text: ten.into(), thought: false, voiced: false },
         ];
+        for l in lines.iter().filter(|l| l.start < 1e6) {
+            atlas::info!("line: {}: {} (at {:.2}, {:.2}s)", l.speaker, l.text, l.start, l.dur);
+        }
         Ok(Self {
             t: 0.0,
             phase: Phase::Black,
@@ -353,12 +359,29 @@ impl WakeUp {
         }
     }
 
+    fn last_line_end(&self) -> f32 {
+        self.lines.iter().map(|l| l.start + l.dur).fold(self.t, f32::max)
+    }
+
+    fn queue_start(&self, delay: f32) -> f32 {
+        let start = self.t + delay;
+        let end = self.last_line_end();
+        if end > start { end + 0.1 } else { start }
+    }
+
     fn say(&mut self, delay: f32, dur: f32, speaker: &'static str, text: impl Into<Cow<'static, str>>) {
-        self.lines.push(Line { start: self.t + delay, dur, speaker, text: text.into(), thought: false });
+        let text = text.into();
+        let dur = dur.max(crate::voice::duration(&text) + 0.2);
+        let start = self.queue_start(delay);
+        atlas::info!("line: {speaker}: {text} (at {start:.2}, {dur:.2}s)");
+        self.lines.push(Line { start, dur, speaker, text, thought: false, voiced: false });
     }
 
     fn think(&mut self, delay: f32, dur: f32, text: &'static str) {
-        self.lines.push(Line { start: self.t + delay, dur, speaker: "", text: text.into(), thought: true });
+        let dur = dur.max(crate::voice::duration(text) + 0.2);
+        let start = self.queue_start(delay);
+        atlas::info!("line: ({text}) (at {start:.2}, {dur:.2}s)");
+        self.lines.push(Line { start, dur, speaker: "", text: text.into(), thought: true, voiced: false });
     }
 
     /// Hooks the scene into the population simulation: the patrolling
@@ -407,13 +430,23 @@ impl WakeUp {
         }
     }
 
+    fn voice_lines(&mut self, e: &mut Engine) {
+        for line in &mut self.lines {
+            if !line.voiced && self.t >= line.start {
+                line.voiced = true;
+                crate::voice::trigger(e, 1, line.start, &line.text);
+            }
+        }
+    }
+
     fn cue(&mut self, delay: f32, sound: Sfx1, volume: f32, pos: Option<Vec3>) {
         self.cues.push(Cue { at: self.t + delay, sound, volume, pos });
     }
 
     /// Seconds since the scene's last beat finished, once it has.
     pub fn finished(&self) -> Option<f32> {
-        (self.phase == Phase::Done).then_some(self.phase_t)
+        let lines_done = self.lines.iter().all(|l| self.t >= l.start + l.dur);
+        (self.phase == Phase::Done && lines_done).then_some(self.phase_t)
     }
 
     fn set_phase(&mut self, p: Phase) {
@@ -506,6 +539,7 @@ impl WakeUp {
             }
         }
 
+        self.voice_lines(e);
         self.update_guard(w, dt);
         let objective_on = matches!(self.phase, Phase::Explore | Phase::RollCall) && self.window_view < 0.5;
         self.objective_alpha = (self.objective_alpha + if objective_on { dt * 2.0 } else { -dt * 3.0 }).clamp(0.0, 1.0);

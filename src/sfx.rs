@@ -12,6 +12,7 @@ const RATE: u32 = 44_100;
 /// Mixing buses (the engine only knows numbers).
 pub const BUS_SFX: u8 = 0;
 pub const BUS_AMBIENCE: u8 = 1;
+pub const BUS_VOICE: u8 = 2;
 
 pub struct Sfx {
     /// Electric wake-up bell over the PA.
