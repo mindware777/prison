@@ -1205,7 +1205,10 @@ impl Play {
             let c = Color::WHITE.with_alpha((a * 255.0) as u8);
             ui.rect(0.0, 1080.0 * 0.70, ui.dw(), 130.0, Color::rgba(0, 0, 0, (a * 150.0) as u8));
             ui.centered(f.bold, 1080.0 * 0.70 + 22.0, 46.0, c, &trf("scene.complete", &[("n", &(self.index + 1)), ("title", &self.title)]));
-            ui.centered(f.medium, 1080.0 * 0.70 + 84.0, 24.0, crate::hud::ACCENT.with_alpha((a * 255.0) as u8), tr("scene.press_n"));
+            // Autoplay (and video mode) moves on by itself: no key hint.
+            if !self.auto {
+                ui.centered(f.medium, 1080.0 * 0.70 + 84.0, 24.0, crate::hud::ACCENT.with_alpha((a * 255.0) as u8), tr("scene.press_n"));
+            }
         }
     }
 

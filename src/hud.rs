@@ -67,8 +67,19 @@ impl<'a> Ui<'a> {
             return;
         }
         let (x, y) = (64.0, 70.0);
-        self.rect(x, y, 4.0, 76.0 + o.items.len() as f32 * 34.0, ACCENT.with_alpha(a));
         let f = self.fonts;
+        // A soft dark panel behind the text, so it reads over bright walls
+        // and sunlit yards.
+        let mut w = self.width(f.bold, 32.0, o.title).max(self.width(f.medium, 18.0, atlas::i18n::tr("hud.objective")));
+        if !o.hint.is_empty() {
+            w = w.max(self.width(f.regular, 20.0, o.hint));
+        }
+        for (label, _) in o.items {
+            w = w.max(30.0 + self.width(f.regular, 21.0, label));
+        }
+        let h = 76.0 + (o.items.len() + !o.hint.is_empty() as usize) as f32 * 34.0;
+        self.rect(x, y - 14.0, w + 48.0, h + 18.0, PANEL.with_alpha((a as u32 * 2 / 3) as u8));
+        self.rect(x, y, 4.0, 76.0 + o.items.len() as f32 * 34.0, ACCENT.with_alpha(a));
         self.text(f.medium, x + 20.0, y - 4.0, 18.0, ACCENT.with_alpha(a), atlas::i18n::tr("hud.objective"));
         self.text(f.bold, x + 20.0, y + 20.0, 32.0, Color::WHITE.with_alpha(a), o.title);
         let mut cy = y + 66.0;

@@ -120,7 +120,10 @@ fn load_mats(r: &mut Renderer, a: &mut Assets, kit: &Kit) -> Mats {
         // Institutional off-white paint over block.
         cell_block: mat(r, [0.92, 0.9, 0.84, 1.0], block),
         block: kit.wall.mat,
-        plaster: mat(r, [0.78, 0.82, 0.8, 1.0], plaster),
+        // The other cells: the same painted block in an older, greener coat.
+        // (The peeling-paint texture is red-orange under any tint: it read
+        // as rust behind the bars.)
+        plaster: mat(r, [0.84, 0.9, 0.86, 1.0], block),
         floor: mat(r, [0.8, 0.78, 0.74, 1.0], floor),
         hall_floor: kit.floor.mat,
         ceiling: mat(r, [0.75, 0.75, 0.73, 1.0], ceiling),
