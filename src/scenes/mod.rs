@@ -5,13 +5,13 @@
 //! Scene 1 is its own module (`wakeup`); scenes 2–7 are scripts on the
 //! shared gameplay in `play`.
 
-pub mod creator;
 pub mod hall;
 pub mod laundry;
 pub mod mess;
 pub mod nav;
 pub mod night;
 pub mod play;
+pub mod viewer;
 pub mod wakeup;
 pub mod yard;
 

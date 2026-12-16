@@ -28,7 +28,6 @@ mod font;
 mod geo;
 mod hud;
 mod level;
-mod look;
 mod options;
 mod plan;
 mod props;
@@ -56,9 +55,8 @@ use assets::Assets;
 use character::{Library, Rig, Skeleton};
 use hud::{ACCENT, DIM, Fonts, Ui};
 use options::{Menu, Options};
-use look::{CHARACTERS, HERO, Look, MIRA, Wardrobe};
-use scenes::creator::{Creator, Event as CreatorEvent};
 use scenes::wakeup::{RIG_GUARD, RIG_INMATE, RIG_PLAYER, WakeUp, World};
+use scenes::viewer::Viewer;
 use scenes::{PlayScene, SCENES};
 use sim::Sim;
 use sim::clock::Clock;
@@ -71,8 +69,8 @@ enum Active {
     WakeUp(Box<WakeUp>),
     Play(Box<PlayScene>),
     End(f32),
-    /// Character screen (avatar, hairstyle, beard, hair color, skin tone).
-    Creator(Box<Creator>),
+    /// Character viewer (a test stage, see `scenes::viewer`).
+    Viewer(Box<Viewer>),
 }
 
 /// Menus drawn over the title or a scene (which is frozen meanwhile).
@@ -94,17 +92,6 @@ struct Prison {
     sim: Sim,
     sim_overlay: bool,
     story: Story,
-    /// The player's character and look, and where they are kept.
-    look: Look,
-    /// The look the player model wears now (a preview while customizing).
-    worn: Look,
-    /// The other player character's rig while two are available (the hero
-    /// and Mira); swapped with `world.rigs[RIG_PLAYER]` by the character
-    /// screen.
-    alt_rig: Option<Rig>,
-    look_path: Option<PathBuf>,
-    /// Material variants for the look (`None`: the fallback player model).
-    wardrobe: Option<Wardrobe>,
     /// Game-clock speed (developer panel; PRISON_TIMESCALE sets the start
     /// value — slow software GPUs hit the engine's 0.1 s step clamp and
     /// fall behind real time).
@@ -195,11 +182,18 @@ pub fn autoplay() -> bool {
     env_flag("PRISON_AUTO") || video_on()
 }
 
-const MAIN_START: usize = 0;
-const MAIN_CHARACTER: usize = 1;
-const MAIN_OPTIONS: usize = 2;
-const MAIN_QUIT: usize = 3;
-const MAIN_ITEMS: usize = 4;
+/// Title menu entries (text keys). Source checkouts also list the
+/// character viewer.
+fn main_menu() -> &'static [&'static str] {
+    match data() {
+        Data::Pack(_) => &["menu.start", "menu.options", "menu.quit"],
+        _ => &["menu.start", "menu.viewer", "menu.options", "menu.quit"],
+    }
+}
+
+fn main_item(key: &str) -> usize {
+    main_menu().iter().position(|&k| k == key).unwrap_or(0)
+}
 const PAUSE_RESUME: usize = 0;
 const PAUSE_OPTIONS: usize = 1;
 const PAUSE_TITLE: usize = 2;
@@ -213,38 +207,10 @@ impl Game for Prison {
             medium: load_font(e, &assets, "NotoSansKR-Medium.ttf")?,
             bold: load_font(e, &assets, "NotoSansKR-Bold.ttf")?,
         };
-        let e_data_dir = e.data_dir();
         let r = e.renderer();
         let lib = Library::load(r, &assets)?;
-        let look_path = e_data_dir.as_ref().map(|d| d.join("look.cfg"));
-        let mut look = look_path.as_deref().map(Look::load).unwrap_or_default();
-        // Debug: PRISON_AVATAR=female previews the character-lab woman.
-        if std::env::var("PRISON_AVATAR").is_ok_and(|v| v == "female") {
-            look.character = MIRA;
-        }
-        let hero = character::player_rig(r, &assets, &lib, "v8")?;
-        let wardrobe = Wardrobe::new(r, &assets, &hero.model);
-        let other = match character::player_rig(r, &assets, &lib, "mira") {
-            Ok(rig) => Some(rig),
-            Err(error) => {
-                atlas::warn!("character-lab woman unavailable: {error}");
-                None
-            }
-        };
-        let (player, alt_rig) = if look.character == MIRA {
-            match other {
-                Some(mira) => (mira, Some(hero)),
-                None => {
-                    look.character = HERO;
-                    (hero, None)
-                }
-            }
-        } else {
-            (hero, other)
-        };
         let mut rigs = Vec::new();
-        rigs.push(player);
-        dress(r, &mut rigs[RIG_PLAYER], wardrobe.as_ref(), look, None);
+        rigs.push(character::player_rig(r, &assets, &lib)?);
         let (inmate, inmate_lod) = character::load_inmate_lod(r, &assets, [0.9, 0.42, 0.12], "inmate")?;
         rigs.push(Rig::new(inmate, &lib, Skeleton::Biped, 1.72));
         rigs[RIG_INMATE].lod = inmate_lod;
@@ -266,17 +232,12 @@ impl Game for Prison {
             fonts,
             index: 0,
             active: Active::Title(0.0),
-            overlay: Some(Overlay::Main(Menu::new(MAIN_ITEMS))),
+            overlay: Some(Overlay::Main(Menu::new(main_menu().len()))),
             hud: true,
             sim: sim_at(0),
             sim_overlay: env_flag("PRISON_SIM"),
             timescale: std::env::var("PRISON_TIMESCALE").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0),
             story: Story::default(),
-            look,
-            worn: look,
-            alt_rig,
-            look_path,
-            wardrobe,
             baked: false,
             #[cfg(feature = "video")]
             recorder: None,
@@ -306,16 +267,16 @@ impl Game for Prison {
         if let Some(c) = video::config() {
             game.recorder = Some(video::Recorder::start(e, c));
             game.hud = c.hud;
-            // Debug: PRISON_PORTRAIT=1 records the character screen (a lit
-            // face close-up) instead of the scenes.
-            if env_flag("PRISON_PORTRAIT") {
-                game.open_creator(e);
+            if env_flag("PRISON_VIEWER") {
+                game.open_viewer(e);
             } else {
                 game.go(e, c.first.min(SCENES.len() - 1));
             }
             return Ok(game);
         }
-        if let Some(i) = start {
+        if env_flag("PRISON_VIEWER") {
+            game.open_viewer(e);
+        } else if let Some(i) = start {
             game.go(e, i);
         }
         Ok(game)
@@ -355,11 +316,16 @@ impl Game for Prison {
                 *t += dt;
                 title_backdrop(e, &self.world);
             }
-            Active::Creator(c) => {
-                let event = c.update(e, &self.world, dt, frozen);
-                self.creator_event(e, event);
-                if let Active::Creator(c) = &mut self.active {
-                    c.draw(e, &self.world);
+            Active::Viewer(v) => {
+                // Video mode: one pass through every motion.
+                if video_on() && v.lap {
+                    e.quit();
+                }
+                if !frozen && v.update(e, &self.world, dt) {
+                    self.back_to_title(e);
+                    self.overlay = Some(Overlay::Main(Menu { sel: main_item("menu.viewer"), ..Menu::new(main_menu().len()) }));
+                } else if let Active::Viewer(v) = &mut self.active {
+                    v.draw(e, &self.world);
                 }
             }
         }
@@ -394,7 +360,7 @@ impl Game for Prison {
             let shot = match self.active {
                 Active::WakeUp(_) | Active::Play(_) => video::Shot::Scene(self.index),
                 Active::End(_) => video::Shot::End,
-                Active::Creator(_) => video::Shot::Portrait,
+                Active::Viewer(_) => video::Shot::Viewer,
                 _ => video::Shot::None,
             };
             rec.frame(e, shot);
@@ -415,6 +381,9 @@ impl Game for Prison {
         if ui.choice("scene", &mut scene, &names) {
             self.overlay = None;
             self.go(e, scene);
+        }
+        if ui.button("character viewer") {
+            self.open_viewer(e);
         }
         if ui.button("restart scene") {
             self.overlay = None;
@@ -464,25 +433,6 @@ impl Game for Prison {
 }
 
 /// Slow drift across the hall behind title cards.
-/// Puts a look on the player model: skin tone through the wardrobe, hair
-/// and beard grown in game. Hair regrows only when it changed from `worn`.
-fn dress(r: &mut atlas::render::Renderer, rig: &mut Rig, wardrobe: Option<&Wardrobe>, look: Look, worn: Option<Look>) {
-    // Mira carries her own materials and authored hair; the hero's look
-    // options do not apply to her yet.
-    if look.character != HERO {
-        return;
-    }
-    if let Some(w) = wardrobe {
-        w.apply(&mut rig.model, look);
-    }
-    let hair = |l: Look| (l.style, l.beard, l.hair);
-    if worn.is_none_or(|old| hair(old) != hair(look))
-        && let Err(err) = rig.set_groom(r, look.style_id(), look.beard_id(), look.hair_color())
-    {
-        atlas::warn!("hair: {err}");
-    }
-}
-
 fn title_backdrop(e: &mut Engine, w: &World) {
     use atlas::math::{DVec3, Vec3};
     let t = e.elapsed() as f32;
@@ -506,7 +456,8 @@ fn title_backdrop(e: &mut Engine, w: &World) {
 impl Prison {
     /// Keys while playing (no menu open).
     fn update_keys(&mut self, e: &mut Engine) {
-        if matches!(self.active, Active::Creator(_)) {
+        // The viewer has its own keys (Esc leaves it).
+        if matches!(self.active, Active::Viewer(_)) {
             return;
         }
         let input = e.input();
@@ -551,11 +502,11 @@ impl Prison {
                     e.quit();
                     return;
                 }
-                match m.update(e) {
-                    Some(MAIN_START) => self.go(e, 0),
-                    Some(MAIN_CHARACTER) => self.open_creator(e),
-                    Some(MAIN_OPTIONS) => self.overlay = Some(Overlay::Options(Box::new(Options::new(e)), false)),
-                    Some(MAIN_QUIT) => e.quit(),
+                match m.update(e).map(|i| main_menu()[i]) {
+                    Some("menu.start") => self.go(e, 0),
+                    Some("menu.viewer") => self.open_viewer(e),
+                    Some("menu.options") => self.overlay = Some(Overlay::Options(Box::new(Options::new(e)), false)),
+                    Some("menu.quit") => e.quit(),
                     _ => {}
                 }
             }
@@ -575,8 +526,8 @@ impl Prison {
             Overlay::Options(o, from_pause) => {
                 if o.update(e) {
                     let from_pause = *from_pause;
-                    let mut m = Menu::new(if from_pause { 4 } else { MAIN_ITEMS });
-                    m.sel = if from_pause { PAUSE_OPTIONS } else { MAIN_OPTIONS };
+                    let mut m = Menu::new(if from_pause { 4 } else { main_menu().len() });
+                    m.sel = if from_pause { PAUSE_OPTIONS } else { main_item("menu.options") };
                     self.overlay = Some(if from_pause { Overlay::Pause(m) } else { Overlay::Main(m) });
                 }
             }
@@ -587,79 +538,23 @@ impl Prison {
         match std::mem::replace(&mut self.active, Active::End(0.0)) {
             Active::WakeUp(s) => s.dispose(e.renderer()),
             Active::Play(s) => s.dispose(e.renderer()),
-            Active::Creator(c) => c.dispose(e.renderer()),
+            Active::Viewer(v) => v.dispose(e.renderer()),
             other => self.active = other,
         }
     }
 
-    fn characters(&self) -> usize {
-        if self.alt_rig.is_some() { CHARACTERS.len() } else { 1 }
-    }
-
-    fn open_creator(&mut self, e: &mut Engine) {
-        if self.wardrobe.is_none() && self.world.rigs[RIG_PLAYER].head.is_none() && self.alt_rig.is_none() {
-            atlas::warn!("character screen: the player model has no look variants");
-            return;
-        }
+    fn open_viewer(&mut self, e: &mut Engine) {
+        e.audio().stop_all(0.4);
         self.drop_scene(e);
-        match Creator::new(&self.world, e.renderer(), self.look, self.characters()) {
-            Ok(c) => {
+        match Viewer::new(&self.world, e.renderer()) {
+            Ok(v) => {
                 self.overlay = None;
-                self.active = Active::Creator(Box::new(c));
+                self.active = Active::Viewer(Box::new(v));
             }
-            Err(err) => atlas::error!("character screen: {err}"),
-        }
-    }
-
-    /// Swaps the active player rig for the chosen character (when both are
-    /// available) and updates the seated offset for the new body.
-    fn use_character(&mut self, e: &mut Engine, character: usize) {
-        if character == self.worn.character {
-            return;
-        }
-        if let Some(alt) = &mut self.alt_rig {
-            std::mem::swap(&mut self.world.rigs[RIG_PLAYER], alt);
-            self.world.refresh_seat(e.renderer());
-        }
-    }
-
-    fn creator_event(&mut self, e: &mut Engine, event: CreatorEvent) {
-        if !matches!(self.active, Active::Creator(_)) {
-            return;
-        }
-        let show = match event {
-            CreatorEvent::None => return,
-            CreatorEvent::Preview(look) => look,
-            CreatorEvent::Save(look) => {
-                self.look = look;
-                if let Some(path) = &self.look_path
-                    && let Err(err) = look.save(path)
-                {
-                    atlas::warn!("{}: {err}", path.display());
-                }
-                info!("look saved: {look:?}");
-                return;
-            }
-            CreatorEvent::Back => {
-                let old = self.worn;
-                let changed = old.character != self.look.character;
-                self.use_character(e, self.look.character);
-                self.worn = self.look;
-                dress(e.renderer(), &mut self.world.rigs[RIG_PLAYER], self.wardrobe.as_ref(), self.look, if changed { None } else { Some(old) });
+            Err(err) => {
+                atlas::error!("character viewer: {err}");
                 self.back_to_title(e);
-                self.overlay = Some(Overlay::Main(Menu { sel: MAIN_CHARACTER, ..Menu::new(MAIN_ITEMS) }));
-                return;
             }
-        };
-        let changed = show.character != self.worn.character;
-        self.use_character(e, show.character);
-        let worn = if changed { None } else { Some(self.worn) };
-        self.worn = show;
-        dress(e.renderer(), &mut self.world.rigs[RIG_PLAYER], self.wardrobe.as_ref(), show, worn);
-        if let Active::Creator(c) = &mut self.active
-            && let Err(err) = c.refit(&self.world, e.renderer())
-        {
-            atlas::error!("character screen: {err}");
         }
     }
 
@@ -667,7 +562,7 @@ impl Prison {
         e.audio().stop_all(0.4);
         self.drop_scene(e);
         self.active = Active::Title(0.0);
-        self.overlay = Some(Overlay::Main(Menu::new(MAIN_ITEMS)));
+        self.overlay = Some(Overlay::Main(Menu::new(main_menu().len())));
     }
 
     fn go(&mut self, e: &mut Engine, index: usize) {
@@ -710,7 +605,11 @@ impl Prison {
         let count = SCENES.len();
         match &mut self.active {
             Active::Title(_) if matches!(self.overlay, Some(Overlay::Options(..))) => {}
-            Active::Creator(c) => c.draw_ui(&mut u),
+            Active::Viewer(v) => {
+                if hud {
+                    v.draw_ui(&mut u);
+                }
+            }
             Active::Title(t) => {
                 let a = |from: f32| ((*t - from) / 1.2).clamp(0.0, 1.0);
                 u.fade(0.55);
@@ -752,7 +651,7 @@ impl Prison {
         }
         match &self.overlay {
             Some(Overlay::Main(m)) => {
-                let items = ["menu.start", "menu.character", "menu.options", "menu.quit"].map(|k| (tr(k).to_owned(), String::new()));
+                let items: Vec<_> = main_menu().iter().map(|&k| (tr(k).to_owned(), String::new())).collect();
                 u.menu("", &items, m.sel, 520.0, 1.0);
             }
             Some(Overlay::Pause(m)) => {

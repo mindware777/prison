@@ -28,6 +28,18 @@ To check the real-time close-up again, start the game with:
 PRISON_SCENE=0 PRISON_CAM=0.236,2.133,-3.74,-0.054,2.101,-4.1 cargo run --release
 ```
 
+## character_art export
+
+`export_character.py` exports a Rigify character from `character_art/` to the game (workflow step 7): DEF bones
+only, re-parented into one tree, meshes in rest pose without the Blender-only smoothing, multires at its viewport
+level, a UV Mapping scale baked into the UVs and a Multiply tint written as the base color factor. The source file
+is not saved.
+
+```bash
+"$BLENDER" -b --factory-startup --python-exit-code 1 character_art/shorts_03.blend \
+    -P tools/blender/export_character.py -- assets/custom/hero03/v03/hero.glb
+```
+
 ## Block 09 protagonist
 
 The base skeleton, UVs and skin source are the CC0 output of
@@ -184,3 +196,14 @@ watchtower).
 - AO is baked into vertex colors with Cycles; the subdivision spacing is `res` in `PROPS`. The game builds up to three
   simplified tiers per part at load time (see "Rendering by distance" in the main README), so dense detail costs
   little far away, but it still fills the shared vertex pool.
+
+## V7 full-body uniform
+
+The [full-body fitting guide](wardrobe/README.md) covers the Studio mannequin, GarmentCode panels, CPU drape,
+Vulkan motion review and contact measurements. The new files live under `assets/custom/block09/v7/`. Pass `v7`
+to both motion scripts and `-- v7` to the Blender verifier. The default commands above still target V6.
+
+## V8 neck and shoulders
+
+[Rebuild and compare V8](wardrobe/README.md#v8-neck-and-shoulders) from the saved V7 files. The comparison
+uses the same camera and KinemIQ frames for each version. The live avatar selection is unchanged.

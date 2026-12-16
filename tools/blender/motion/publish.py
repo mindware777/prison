@@ -31,7 +31,7 @@ def viewport(file):
     return Image.frombytes("RGB", (WIDTH, HEIGHT), raw[offset:], "raw", "BGRX").tobytes()
 
 
-def strips():
+def strips(version):
     bold = ImageFont.truetype(str(FONT / "NotoSansCJK-Bold.ttc"), 19, index=1)
     text = ImageFont.truetype(str(FONT / "NotoSansCJK-Regular.ttc"), 16, index=1)
     foot = Image.new("RGB", (WIDTH, 48), "#161e27")
@@ -44,7 +44,7 @@ def strips():
         d = ImageDraw.Draw(banner)
         d.rectangle((25, 19, 29, 43), fill=ORANGE)
         d.text((44, 29), "BLOCK 09", fill=INK, font=bold, anchor="lm")
-        d.text((160, 30), "V6   /   ATLAS   +   Vulkan", fill=FADED, font=text, anchor="lm")
+        d.text((160, 30), f"{version.upper()}   /   ATLAS   +   Vulkan", fill=FADED, font=text, anchor="lm")
         clip = row["clip"]
         for x, (key, name) in zip([425, 536, 635, 747, 866], CLIPS.items(), strict=True):
             active = key == clip
@@ -64,13 +64,15 @@ def strips():
     return head, foot.tobytes()
 
 
-def publish(folder):
+def publish(folder, version="v6"):
+    if version not in ("v6", "v7", "v8"):
+        raise ValueError(version)
     with (folder / "trace.csv").open() as stream:
         rows = list(csv.DictReader(stream))
-    stills = OUT / "motion"
+    stills = OUT / "motion" / (version if version != "v6" else "")
     stills.mkdir(parents=True, exist_ok=True)
-    header, footer = strips()
-    target = OUT / "Block09_Motion_v6.mp4"
+    header, footer = strips(version)
+    target = OUT / f"Block09_Motion_{version}.mp4"
     pending = target.with_suffix(".part.mp4")
     args = [
         "ffmpeg",
@@ -132,4 +134,4 @@ def publish(folder):
 
 
 if __name__ == "__main__":
-    publish(Path(sys.argv[1]))
+    publish(Path(sys.argv[1]), *sys.argv[2:])

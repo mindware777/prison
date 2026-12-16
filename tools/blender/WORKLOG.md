@@ -163,3 +163,100 @@ floor.
 - Frame numbers in `arts/renders/Block09_Motion_v6.mp4` count from 0. Xvfb sometimes returns the same screen twice, so
   the capture waits for an update and duplicate consecutive frames are checked again before encoding. Game V5 and the
   engine code weren't changed by this review.
+
+## 2026-12-16 · V7 full-body fitting
+
+The [rebuild guide and measurement table](wardrobe/README.md) accompany this pass. The goal was to fit one
+short-sleeved shirt from editable pieces and judge it on the existing motions. The Blender Studio full-body mesh
+now drives measurements and drape and follows the same skeleton during contact tests. The V6 portrait,
+hair, hand UVs, trousers, shoes and cell set were retained. The game still loads the original avatar.
+
+| Observation | Change | Evidence under `arts/renders/` |
+|---|---|---|
+| The first pattern clung under the chest and flared at the sleeve ends. | Increased chest allowance from 14 to 18 cm and reduced the flat cuff circumference from 45.08 to 36.99 cm. Extended the upper arm rings to the fitted surface under the cuff. | `Block09_Uniform_v7.png` and `Block09_Walk_v7.png` |
+| The folded collar on the earlier uniform crowded the throat. | Cut a V into the front panels, then bound the opening and added two small snaps. The point and inside neck shadow still look stiff close up. | Seated Cycles camera and `motion/v7/After_Reach.png` |
+| The back stencil was reversed across the shared seam. | Flipped the ink before splitting it between the two UV islands. | `motion/v7/Mirror.png` and `motion/v7/After_Walk.png`, frame 40 |
+| Pulling the hem in produced visible blocks of trouser fabric on both sides of the waist. | Tapered the top of the pants, reduced the hem taper and allowed more depth behind the hips. | `motion/v7/Waist.png` and `motion/v7/WaistFixed.png`, frame 4 |
+| A static 3 mm gap did not survive the reach or seated motions. | Replayed 255 sets of joint matrices against the rigged fitting mesh. The largest underarm overlap was 38.61 mm at frame 250. | `assets/custom/block09/v7/pattern/contact.csv` and `motion/v7/After_Sit.png` |
+
+For a tapered sleeve, the maximum panel height is set by the armpit. In this cut, adding the two panel
+heights gave 44.72 cm while the two free edges totalled 36.99 cm. The generator now solves for the actual
+free edges and accounts for the cap in the sleeve length. A second draft reproduced the sampled curves.
+
+The nine-part export passed the Blender reimport and skin checks. The editable file had 26 packed images and
+six hair curve groups. ATLAS mapped 52 of 52 motion bones. Mesa llvmpipe ran the Vulkan TinyNeDO reference
+check with a maximum sample error of 7.04e-9 m. This measures the hem solver's arithmetic. It cannot establish
+garment fit. The 255 viewport frames took 266.9 seconds on this host while other render jobs were running.
+The 14.875 second video contains 255 poses and a half-speed replay of 51 selected poses.
+
+The gait still has the V6 left forefoot drift of roughly 7 cm during the sampled stance intervals. The right
+sole reached 3.85 cm below the floor at jog frame 158. No motion edits were made. The next fitting pass should
+check armhole weights against the raised humerus, reduce the extreme flat-pattern edge stretch and check
+the hem against the trousers during hip flexion. The side and back views exposed errors hidden by the seated
+camera. Keep the same source frames for future comparisons.
+
+## 2026-12-16 · V8 posture
+
+[Build instructions](wardrobe/README.md#v8-neck-and-shoulders) and the paired image at
+`arts/renders/Block09_Posture_v7_v8.png` record this iteration. V6, V7, the active game asset, the motion
+library and the ATLAS retargeter were preserved.
+
+The original horizontal ear-to-shoulder measurement included torso lean. Moving only the head until that
+measurement was zero would have overcorrected the jog. Instead the upper neck and skull pivot pair moved
+4 mm rearward, the head surface moved 14 mm through a smooth cervical transition and the clavicle and
+upper-arm sockets moved 4 mm forward. The eyes, hair cards and bone-parented curves follow the face. The
+inner yoke rises toward the neck. In the seated Blender shot the two spine rotations were reduced by a
+combined 8 degrees and the neck and head counter-rotated. A two-link solve kept the wrists in position.
+The measured spine axis inclination changed from 26.2 to 20.6 degrees.
+
+| Sample | World offset V7 → V8 (cm) | Torso-relative V7 → V8 (cm) |
+|---|---:|---:|
+| Rest | 1.97 → 0.17 | 3.33 → 1.53 |
+| Walk median | 3.89 → 2.17 | 1.69 → −0.05 |
+| Jog median | 6.06 → 4.65 | 2.60 → 1.08 |
+| Reach median | 1.64 → −0.10 | 0.66 → −1.08 |
+| Seated Blender shot | 6.04 → 3.81 | −2.26 → −2.97 |
+
+The first V8 pass drove the rear shoulder surface with too much neck rotation. A jog produced a minimum
+clearance of −11.28 mm at frame 114. Redistributing lower neck weights to Spine2 and giving the upper yoke
+additional room brought this to +0.17 mm. This is the smallest neck-region vertex clearance in the final
+255-pose sample. Check the same frame again if the collar changes. This metric excludes the trim and cannot
+detect every triangle crossing. The hidden form still intersects the underarm by up to 39.56 mm during
+sitting, about 1 mm deeper than V7. The lower garment and motion source remain unchanged.
+
+The review used Mesa llvmpipe Vulkan and 52 mapped motion bones, with 26 viewport captures and 255 matrix
+samples. The Blender verifier reopened the packed scene and checked all nine exported mesh parts and the
+12 weighted hem controls. The archive in `arts/exports/Block09_Uniform_v8.zip` contains the GLB and 17 maps.
+
+## V8 fabric review · Research only
+
+Treat a matte, midweight woven cotton twill as a visual hypothesis for the orange shirt. The reference
+image does not identify a fabric weight or blend. The observations below concern the shirt. The trousers
+have a separate wrinkle generator in `inmate.py`.
+
+**Geometry.** In the band 1.068–1.180 m above the rest floor, 1.1% of adjacent triangle pairs differed in
+normal direction by over 15° in the raw drape. This rose to 17.7% after shaping. Of 757 marked edges in
+the final rest shape, 735 still crossed the threshold at walk frame 40, 721 at jog 130 and 732 at sit 250.
+The sample uses the 4,265 interior edges whose rest midpoints fall in the band and matches the exported
+skin to the stitched vertices. This is a local comparison, not a target for real cloth. It cannot separate
+the waist taper from the waves in `wardrobe/finish.py`. Keep the taper fixed when testing the waves alone.
+
+**Motion.** [Wang et al.](https://graphics.berkeley.edu/papers/Wang-DDE-2011-08/Wang-DDE-2011-08.pdf)
+measured directional stretch and bending. Figure 1 shows the same shirt cut forming different folds with
+different materials. [Gillette et al.](https://www.cs.ubc.ca/labs/imager/tr/2015/CoarseClothWrinkle/index.html)
+track local compression over time. For the next comparison, keep the same pattern, use flat triangle
+coordinates from `panels.npz`, and check which parts compress, relax and stretch as the character sits and rises.
+Compare against a high-resolution drape first. Prison's [TinyNeDO integration](../../third_party/tiny_nedo/README.md)
+only drives the hem. The [full solver](https://zhoujingyu.com/nedo/) solves the specified deformation
+problem. The input garment and material model still matter.
+
+**Surface.** [EA's Swish paper](https://media.contentapi.ea.com/content/dam/ea/seed/presentations/seed-swish-cloth-simulation-madden-nfl.pdf)
+describes separating a smoothed game mesh from fine detail in pose-dependent normal maps for fitted jerseys.
+For a looser work shirt, retain silhouette motion in geometry. Test this at the same camera distance with
+neutral diffuse shading before enabling detail. [Irawan and Marschner](https://www.graphics.cornell.edu/pubs/2006/IM06.pdf)
+measured woven cotton including twill. Compare the thread scale with
+[Poly Haven Denim Fabric 04](https://polyhaven.com/a/denim_fabric_04) as a CC0 weave reference. Keep its dye
+and large folds out of the uniform. Cycles adds a 0.16 sheen weight and bump in `inmate.py`. ATLAS uses the
+general Lambert and GGX path in `mesh.frag`. Compare the same lighting with subtle
+[cloth sheen](https://blog.selfshadow.com/publications/s2017-shading-course/imageworks/s2017_pbs_imageworks_sheen.pdf)
+before deciding whether to add a cloth shader. No solver, shader, asset or motion was changed in this review.

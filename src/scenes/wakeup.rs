@@ -218,15 +218,6 @@ fn intro_camera(t: f32) -> (Vec3, Vec3) {
     (eye, target)
 }
 
-/// Where a rig's hips rest in the seated clip (zero origin, facing +Z).
-fn measure_seat(r: &mut Renderer, rigs: &[Rig], lib: &Library, rig: usize) -> Vec3 {
-    let mut probe = Character::new(r, rigs, lib, rig, Vec3::ZERO, 0.0, Clip::Lib(Motion::IdleSitting)).expect("probe");
-    probe.update(rigs, lib, 0.0);
-    let offset = probe.hips(rigs).unwrap_or(Vec3::new(0.0, 0.5, -0.3));
-    probe.dispose(r);
-    offset
-}
-
 impl World {
     pub fn new(level: Level, areas: crate::areas::Areas, rigs: Vec<Rig>, lib: Library, sfx: Sfx, r: &mut Renderer) -> Self {
         // Minimap shapes from the level layout.
@@ -241,18 +232,18 @@ impl World {
             minimap.rects.push((c.min, c.max, 1));
         }
         // Measure where the hips sit in the seated clip.
-        let seat_offset = measure_seat(r, &rigs, &lib, RIG_PLAYER);
-        let inmate_offset = measure_seat(r, &rigs, &lib, RIG_INMATE);
+        let mut measure = |rig| {
+            let mut probe = Character::new(r, &rigs, &lib, rig, Vec3::ZERO, 0.0, Clip::Lib(Motion::IdleSitting)).expect("probe");
+            probe.update(&rigs, &lib, 0.0);
+            let offset = probe.hips(&rigs).unwrap_or(Vec3::new(0.0, 0.5, -0.3));
+            probe.dispose(r);
+            offset
+        };
+        let seat_offset = measure(RIG_PLAYER);
+        let inmate_offset = measure(RIG_INMATE);
         atlas::info!("seated hips offset {seat_offset:?}");
         minimap.label = "BLOCK 09";
         Self { level, rigs, lib, minimap, sfx, seat_offset, inmate_offset, areas }
-    }
-
-    /// Re-measures the seated hip offset after the player rig was replaced
-    /// (the character screen can switch between the hero and Mira).
-    pub fn refresh_seat(&mut self, r: &mut Renderer) {
-        self.seat_offset = measure_seat(r, &self.rigs, &self.lib, RIG_PLAYER);
-        atlas::info!("seated hips offset {seat_offset:?}", seat_offset = self.seat_offset);
     }
 
     /// Feet origin putting the seated hips at `hips`, facing `yaw`.

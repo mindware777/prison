@@ -1,7 +1,7 @@
 # Character workflow
 
 How a playable or crowd character goes from a CC0 base mesh to the game. Everything is authored in Blender; the game
-only loads, attaches, dyes and animates what Blender exports. If a step looks wrong in Blender it will look wrong in
+only loads, shades and animates what Blender exports. If a step looks wrong in Blender it will look wrong in
 the game, but looking right in Blender is not enough: every step ends with a check in motion, and the last one in the
 engine.
 
@@ -15,7 +15,7 @@ after which the topology and UVs of a part must not change.
 | 2. Rig and animation check | Rig, skin weights, deform skeleton | Moves cleanly in every test clip |
 | 3. Clothing and animation check | Outfit meshes, weights, hidden body parts | Outfit lock |
 | 4. Face | Facial detail, eyes, teeth, expression shape keys | Blinks and talks without tearing |
-| 5. Hair and beard | Style parts on the head bone | Every style follows the head and neck |
+| 5. Hair and beard | One hair style (and beard) on the head | Follows the head and neck |
 | 6. Textures | Final color, normal and ORM maps | Reads right under the game's lighting |
 | 7. Export | GLB and PNGs in `assets/custom/...` | Export check script passes |
 | 8. In-game check | Portrait and scene renders | Signed off by art direction |
@@ -30,7 +30,7 @@ after which the topology and UVs of a part must not change.
    - One rest pose for everything (A or T pose, the base mesh's own), applied scale and rotation.
    - The head is part of this mesh. Its shape, the neck seam and the head UVs are decided here, not in step 4:
      hair, beards and hats are all fitted to this head.
-4. UVs: keep the base mesh's UV islands where possible (skin textures and the face overlays depend on them).
+4. UVs: keep the base mesh's UV islands where possible (the skin textures depend on them).
 
 **Body lock.** After this, the body and head topology and UVs are frozen. Proportions can still change through the
 rest pose of the skeleton, not by moving vertices.
@@ -40,25 +40,24 @@ must be original; references are for anatomy and style, not for matching.
 
 ## 2. Rig (Rigify) and animation check
 
-1. Add the Rigify human metarig, fit the bones to the body (joint centers, not the skin surface) and generate the rig.
+1. Use **Rigify**. Start with the human metarig and keep only the components the character needs for its movements.
+   Fit the bones to the joint centers and generate the rig.
 2. Skin the body with automatic weights, then fix them by hand: shoulders, armpits, elbows, wrists, fingers, hips,
    groin, knees, neck. Weights: at most 4 influences per vertex, normalized.
-3. The game contract is Rigify's **deform skeleton**, not its controls. **Do not use a Mixamo rig and do not rename
-   Rigify bones to Mixamo names.** Keep the generated `DEF-` names (`DEF-spine`, `DEF-upper_arm.L`, `DEF-thigh.L`,
-   `DEF-f_index.01.L` …), export only deform bones (no controls, `ORG-` or `MCH-` bones), and add a Rigify mapping
-   next to the game's motion table in `src/character.rs` (`Skeleton::Rigify` + `UE_TO_RIGIFY`): the KinemIQ clips'
-   52 UE mannequin roles map onto the matching Rigify `DEF-` bones. The game resolves bones by contract role
-   (`Head` for hair, hips/thighs for facing, …), not by a hard-coded rig name. Unmapped `DEF-` bones (face, extra
-   spine, …) simply stay in their rest pose.
-   Extra helper joints (like the shirt's `Hem.00`–`Hem.11` under the hips) are allowed; give them stable names.
-4. Animation check in Blender: play the test set and look for collapsing volume, candy-wrapper twists and popping.
-   - Walk, run, sit, crouch, arms overhead, arms crossed, punch, look left/right/up/down, head tilt.
-   - The game's motions come from the KinemIQ library (`assets/animations/kinemiq`); retarget a few of them onto the rig.
-5. Animation check in the game (the retarget log must say `52 of 52 bones mapped`):
+3. Animate with Rigify controls in Blender. Keep the generated `DEF-` names for the deform bones the character uses.
+   There is no fixed bone count or required mapping to another skeleton.
+4. In Blender, test the character's movements and watch for volume loss, twisting and popping. Examples include
+   walking, running, sitting, crouching, raising or crossing the arms, punching, turning the head and tilting it.
+5. Check the same movements in the game. Confirm that the poses and joint deformation match Blender. Export
+   (step 7) and open the **character viewer** (title menu → Character viewer, or `PRISON_VIEWER=1`): the character
+   plays every library motion in the cell block or the yard while the camera orbits it.
 
    ```bash
-   PRISON_SCENE=0 PRISON_TRACE=1 cargo run --release
+   PRISON_VIEWER=1 cargo run --release
    ```
+
+   Smooth and Corrective Smooth modifiers, B-bone segments and pose-driven shape keys only exist in Blender. The game
+   skins linearly with at most 4 joints per vertex, so judge joints in the viewer, not in Blender alone.
 
 ## 3. Clothing and animation check
 
@@ -86,18 +85,18 @@ The head shape is fixed since step 1; this step adds what sits on it.
 
 ## 5. Hair and beard
 
-Styles are separate parts the game picks and dyes (`src/character/groom.rs`), not part of the body.
+Each character has one hair style (and beard, if any), authored with the character and exported in the same GLB as
+its own node (`hair`). There is no in-game style choice.
 
-1. Build each style on the locked head in rest pose: hair curves in Blender for the look, converted to cards for the
-   game (see `tools/blender/hair_styles.py` and `tools/blender/groom.py`).
+1. Groom on the locked head in rest pose: hair curves in Blender for the look, converted to cards for the game (see
+   `tools/blender/groom.py`, which makes the hero's crop and chin tuft).
 2. Card rules: texture V runs from root (0) to tip (1); both windings carry the skin normal at the root; alpha is cut at
-   the engine's fiber threshold; the atlas is neutral enough to be dyed.
-3. Short hair, stubble and the scalp under every style are masks on the face skin, not cards
-   (`hero_maps.py hair`: R scalp, G beard and jaw stubble, B chin).
+   the engine's fiber threshold. The atlas is `hair_color.png` next to the GLB.
+3. Very short hair, stubble, brows and the scalp under the hair are painted into the face texture, not cards (see
+   `tools/blender/hero_maps.py`).
 4. Weights follow the skin: each hair vertex takes the weights of the nearest skin vertex, so a beard moves with the
    neck and the scalp stays on the head bone. Long hair adds spring bones.
-5. Files: `assets/custom/hair/hair_<style>.glb` and `beard_<beard>.glb`, ids from `src/look.rs`.
-6. Check: every style with the head turned, tilted and pitched; no gap or poking at the hairline, ears, jaw and neck.
+5. Check with the head turned, tilted and pitched: no gap or poking at the hairline, ears, jaw and neck.
 
 ## 6. Textures
 
@@ -112,9 +111,17 @@ Texturing can run alongside steps 4–5 once the parts it covers are locked.
 
 ## 7. Export
 
-1. glTF binary, Y up, skins and shape keys on, only the Rigify deform skeleton (`DEF-` bones; no controls, `ORG-` or
-   `MCH-` bones) and the character's meshes (no scene, lights or cameras). In Blender's glTF exporter enable
-   *Deformation Bones Only*.
+1. Export the character's meshes and only the Rigify `DEF-` bones needed for deformation and their hierarchy.
+   Include helper joints only where clothing or hair needs them. Leave out controls, `ORG-` and `MCH-` bones,
+   lights and cameras. Use glTF binary, Y up, with skins, shape keys and *Deformation Bones Only* enabled.
+   `tools/blender/export_character.py` does this for a `character_art/` file. It also re-parents the DEF bones
+   Rigify leaves without a deform parent (thighs, shoulders, upper arms), so the legs follow the hips and the arms
+   the chest:
+
+   ```bash
+   "$BLENDER" -b --factory-startup --python-exit-code 1 character_art/shorts_03.blend \
+       -P tools/blender/export_character.py -- assets/custom/hero03/v03/hero.glb
+   ```
 2. Node names are the contract with `src/character/avatar.rs`, which assigns materials by node name (`face`, `body`,
    `eye`, `shirt`, `pants` ...). Keep them stable between versions.
 3. Put the GLB and its PNGs together under `assets/custom/<character>/<version>/`. `assets/` is not in Git; back it up
@@ -125,14 +132,22 @@ Texturing can run alongside steps 4–5 once the parts it covers are locked.
 ## 8. In-game check
 
 ```bash
-# Character screen still (portrait.mp4 and still.png in the output folder)
-PRISON_VIDEO=out/look PRISON_VIDEO_FRAMES=30 PRISON_PORTRAIT=1 cargo run --release --features video
+# Character viewer, interactive: ← → motion, Q E / drag orbit, ↑ ↓ height, Z / wheel zoom,
+# 1-6 preset views, P place (cell block morning/night, yard), Tab character, Space auto, T turntable
+PRISON_VIEWER=1 cargo run --release
+
+# Character viewer recorded: every motion on a turntable (viewer.mp4)
+PRISON_VIDEO=out/viewer PRISON_VIEWER=1 cargo run --release --features video
+
+# One still: motion 4 (walk) from preset view 3 (side), place 1 (still.png)
+PRISON_VIDEO=out/walk PRISON_VIDEO_FRAMES=20 PRISON_VIEWER=4 PRISON_VIEWER_VIEW=3 PRISON_VIEWER_PLACE=1 \
+    cargo run --release --features video
 
 # A scene in motion
 PRISON_SCENE=0 cargo run --release
 ```
 
-Check skin, eyes, hair edges and clothing at the character screen distance and at gameplay distance, in the morning
+Check skin, eyes, hair edges and clothing at the viewer's close-up distance and at gameplay distance, in the morning
 cell light and at night, standing, walking and sitting. Full demo renders are made separately once a version is
 signed off.
 
@@ -140,6 +155,6 @@ signed off.
 
 | Who | Does |
 |---|---|
-| Astra | Art and direction: body type, sculpt, outfit design, face, hair styles, textures; signs off each gate |
+| Astra | Art and direction: body type, sculpt, outfit design, face, hair, textures; signs off each gate |
 | Claude | Scripts and engine: build and export scripts, check scripts, weight transfer, game integration, small debug renders |
 | DeepSeek | Full and demo renders |

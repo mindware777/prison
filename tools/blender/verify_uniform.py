@@ -1,11 +1,14 @@
-"""Reopen the V6 scene and its GLB separately. Run via Blender in background mode."""
+"""Reopen the V6, V7 or V8 scene and its GLB separately. Run via Blender in background mode."""
 
 import math
+import sys
 from pathlib import Path
 
 import bpy
+import numpy as np
 
-BASE = Path(__file__).resolve().parents[2] / "assets/custom/block09/v6"
+VERSION = next((v for v in ("v7", "v8") if v in sys.argv), "v6")
+BASE = Path(__file__).resolve().parents[2] / "assets/custom/block09" / VERSION
 PARTS = {"body", "eye", "face", "hair", "shirt", "trim", "snaps", "pants", "shoes"}
 PBR = {"body", "face", "pants", "shirt", "trim"}
 HEM = {f"Hem.{i:02d}" for i in range(12)}
@@ -48,7 +51,7 @@ def check_seated_pose():
 
 
 def check_source():
-    bpy.ops.wm.open_mainfile(filepath=str(BASE / "Block09_Inmate_v6.blend"), load_ui=False)
+    bpy.ops.wm.open_mainfile(filepath=str(BASE / f"Block09_Inmate_{VERSION}.blend"), load_ui=False)
     files = [im for im in bpy.data.images if im.users and im.source == "FILE"]
     missing = [im.name for im in files if not im.packed_file]
     assert files and not missing, missing
@@ -57,6 +60,13 @@ def check_source():
     assert {"Block 09 • seated", "Fold • cotton"}.issubset(bpy.data.objects.keys())
     curves = [o for o in bpy.context.scene.objects if o.type == "CURVES"]
     assert len(curves) == 6 and all(o.parent == rig and o.parent_type == "BONE" for o in curves)
+    if VERSION != "v6":
+        form = bpy.data.objects["Atlas • full body"]
+        assert len(form.data.vertices) == 10582 and form.find_armature() == rig
+        assert form.hide_render and form.data.uv_layers.active
+        assert all(abs(sum(g.weight for g in v.groups) - 1) < 1e-4 for v in form.data.vertices)
+        with np.load(BASE / "pattern/panels.npz") as panels:
+            assert len(bpy.data.objects["shirt"].data.polygons) == len(panels["f"])
     check_seated_pose()
     print(f"Scene | {len(files)} packed textures, {len(curves)} curve groups", flush=True)
 
@@ -100,7 +110,9 @@ def check_export():
                     weighted.update(names & HEM)
                 counts[part] += 1
         print(f"{part} | {len(ob.data.vertices)} vertices", flush=True)
-    assert weighted == HEM and all(counts.values()), HEM - weighted
+    assert weighted == HEM and counts["shirt"] and counts["trim"], HEM - weighted
+    # V7 has only two snaps, both high on the chest.
+    assert (counts["snaps"] > 0) == (VERSION == "v6")
     expected = {
         "mixamorig:" + side + joint for side in ("Left", "Right") for joint in ("Foot", "ToeBase", "Leg")
     }

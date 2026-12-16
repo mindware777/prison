@@ -10,7 +10,9 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 
 
-def build(directory):
+def build(directory, version="v6"):
+    if version not in ("v6", "v7", "v8"):
+        raise ValueError(version)
     directory.mkdir(parents=True, exist_ok=True)
     if not (directory / "assets").exists():
         (directory / "assets").symlink_to(ROOT / "assets", target_is_directory=True)
@@ -39,7 +41,8 @@ impl Rig {
 }
 """
     (src / "character.rs").write_text(code)
-    shutil.copyfile(HERE / "stage.rs", src / "main.rs")
+    stage = (HERE / "stage.rs").read_text().replace("/v6/hero.glb", f"/{version}/hero.glb")
+    (src / "main.rs").write_text(stage)
     env = dict(os.environ, CARGO_TARGET_DIR=str(ROOT / "target"))
     subprocess.run(
         ["cargo", "build", "--offline", "--manifest-path", str(bank / "Cargo.toml")], env=env, check=True
@@ -51,4 +54,4 @@ impl Rig {
 
 
 if __name__ == "__main__":
-    build(Path(sys.argv[1]).resolve())
+    build(Path(sys.argv[1]).resolve(), *sys.argv[2:])

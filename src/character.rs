@@ -2,7 +2,6 @@
 //! KinemIQ (UE mannequin) clips, and a crossfading animator.
 
 mod avatar;
-pub mod groom;
 mod hem;
 mod spring;
 pub mod strike;
@@ -133,6 +132,64 @@ const UE_TO_MIXAMO: &[(&str, &str)] = &[
     ("thumb_03_r", "RightHandThumb3"),
 ];
 
+/// UE mannequin → Rigify deform bones ("DEF-" prefix added on lookup), as
+/// exported by `tools/blender/export_character.py` (one DEF tree). The
+/// twist halves (`.001`) and palms are left to follow their parents.
+const UE_TO_RIGIFY: &[(&str, &str)] = &[
+    ("pelvis", "spine"),
+    ("spine_01", "spine.001"),
+    ("spine_02", "spine.002"),
+    ("spine_03", "spine.003"),
+    ("neck_01", "spine.004"),
+    ("Head", "spine.006"),
+    ("thigh_l", "thigh.L"),
+    ("calf_l", "shin.L"),
+    ("foot_l", "foot.L"),
+    ("ball_l", "toe.L"),
+    ("thigh_r", "thigh.R"),
+    ("calf_r", "shin.R"),
+    ("foot_r", "foot.R"),
+    ("ball_r", "toe.R"),
+    ("clavicle_l", "shoulder.L"),
+    ("upperarm_l", "upper_arm.L"),
+    ("lowerarm_l", "forearm.L"),
+    ("hand_l", "hand.L"),
+    ("middle_01_l", "f_middle.01.L"),
+    ("middle_02_l", "f_middle.02.L"),
+    ("middle_03_l", "f_middle.03.L"),
+    ("index_01_l", "f_index.01.L"),
+    ("index_02_l", "f_index.02.L"),
+    ("index_03_l", "f_index.03.L"),
+    ("ring_01_l", "f_ring.01.L"),
+    ("ring_02_l", "f_ring.02.L"),
+    ("ring_03_l", "f_ring.03.L"),
+    ("pinky_01_l", "f_pinky.01.L"),
+    ("pinky_02_l", "f_pinky.02.L"),
+    ("pinky_03_l", "f_pinky.03.L"),
+    ("thumb_01_l", "thumb.01.L"),
+    ("thumb_02_l", "thumb.02.L"),
+    ("thumb_03_l", "thumb.03.L"),
+    ("clavicle_r", "shoulder.R"),
+    ("upperarm_r", "upper_arm.R"),
+    ("lowerarm_r", "forearm.R"),
+    ("hand_r", "hand.R"),
+    ("middle_01_r", "f_middle.01.R"),
+    ("middle_02_r", "f_middle.02.R"),
+    ("middle_03_r", "f_middle.03.R"),
+    ("index_01_r", "f_index.01.R"),
+    ("index_02_r", "f_index.02.R"),
+    ("index_03_r", "f_index.03.R"),
+    ("ring_01_r", "f_ring.01.R"),
+    ("ring_02_r", "f_ring.02.R"),
+    ("ring_03_r", "f_ring.03.R"),
+    ("pinky_01_r", "f_pinky.01.R"),
+    ("pinky_02_r", "f_pinky.02.R"),
+    ("pinky_03_r", "f_pinky.03.R"),
+    ("thumb_01_r", "thumb.01.R"),
+    ("thumb_02_r", "thumb.02.R"),
+    ("thumb_03_r", "thumb.03.R"),
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Motion {
     IdleRelaxed,
@@ -237,13 +294,13 @@ impl Library {
 pub enum Skeleton {
     Biped,
     Mixamo,
+    /// Blender Rigify `DEF-` bones (the character_art characters).
+    Rigify,
 }
 
 /// A character model plus how library motions map onto it.
 pub struct Rig {
     pub model: Model,
-    /// Intended height in metres (the model is scaled to it).
-    pub height: f32,
     /// Simplified copies for the near and far tiers (same nodes: poses fit
     /// all of them), finest first.
     pub lod: Vec<Model>,
@@ -268,14 +325,6 @@ pub struct Rig {
     /// Blend shapes that close the eyes (`blink`, or ARKit's
     /// `eyeBlink_L` / `eyeBlink_R`).
     blink: Vec<String>,
-    /// The head measured for growing hair ([`groom`]), when the avatar
-    /// grows its own.
-    pub head: Option<groom::Head>,
-    /// Grown hair and beard cards (same nodes as `model`), and how many
-    /// times they were regrown: characters re-create their instances when
-    /// it changes.
-    groom: Vec<Model>,
-    groom_gen: u32,
 }
 
 /// Blend shape names that close one or both eyes.
@@ -285,16 +334,6 @@ const BLINK_SHAPES: [&str; 5] = ["blink", "Blink", "eyeBlink_L", "eyeBlink_R", "
 type FarKey = (Clip, u16);
 
 impl Rig {
-    /// Regrows hair and beard for a look ([`crate::look::HAIR_STYLES`],
-    /// [`crate::look::BEARDS`]). Without a measured head this does nothing.
-    pub fn set_groom(&mut self, r: &mut Renderer, style: &str, beard: &str, color: [f32; 3]) -> Result<(), String> {
-        let Some(head) = &self.head else { return Ok(()) };
-        let grown = head.build(r, style, beard, color)?;
-        groom::dispose(r, std::mem::replace(&mut self.groom, grown));
-        self.groom_gen += 1;
-        Ok(())
-    }
-
     /// Has a TinyNeDO hem binding (see [`cloth_enabled`]).
     pub fn has_hem(&self) -> bool {
         self.hem.is_some()
@@ -304,6 +343,7 @@ impl Rig {
         let owned: Vec<(String, String)> = match skeleton {
             Skeleton::Biped => UE_TO_BIPED.iter().map(|(s, d)| (s.to_string(), format!("Scavenger_ {d}"))).collect(),
             Skeleton::Mixamo => UE_TO_MIXAMO.iter().map(|(s, d)| (s.to_string(), format!("mixamorig:{d}"))).collect(),
+            Skeleton::Rigify => UE_TO_RIGIFY.iter().map(|(s, d)| (s.to_string(), format!("DEF-{d}"))).collect(),
         };
         let pairs: Vec<(&str, &str)> = owned.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
         // Mixamo has one more spine joint than Biped. Locate by role.
@@ -331,6 +371,7 @@ impl Rig {
         let table = match skeleton {
             Skeleton::Biped => UE_TO_BIPED,
             Skeleton::Mixamo => UE_TO_MIXAMO,
+            Skeleton::Rigify => UE_TO_RIGIFY,
         };
         let roles = table.iter().zip(&pairs).filter_map(|((role, _), (_, dst))| Some((*role, model.node(dst)?))).collect();
         let springs = spring::find(&model);
@@ -339,7 +380,7 @@ impl Rig {
             info!("rig {}: {} spring joints, blink shapes {:?}", model.name, springs.len(), blink);
         }
         Self {
-            lod: Vec::new(), hem: None, height, gaze, scale: height / size, model, retarget, face, own, root, roles, far: RefCell::default(), springs, blink, head: None, groom: Vec::new(), groom_gen: 0 }
+            lod: Vec::new(), hem: None, gaze, scale: height / size, model, retarget, face, own, root, roles, far: RefCell::default(), springs, blink }
     }
 
     /// The node playing a UE mannequin role ("Head", "hand_r", ...).
@@ -413,8 +454,6 @@ pub struct Character {
     blink: (f32, Option<f32>),
     /// Current head turn (yaw, pitch) of [`Character::look_at`].
     gaze: (f32, f32),
-    /// Instances of the rig's grown hair, for the rig's `groom_gen`.
-    groom: (u32, Vec<SkinnedInstance>),
 }
 
 /// One blink lasts this long (seconds): a quick close, a slower open.
@@ -445,7 +484,6 @@ impl Character {
             springs: spring::Springs::default(),
             blink: (1.0 + (pos.x * 7.3 + pos.z * 3.1).rem_euclid(3.0), None),
             gaze: (0.0, 0.0),
-            groom: (0, Vec::new()),
         })
     }
 
@@ -712,22 +750,6 @@ impl Character {
                 }
             }
         }
-        // Grown hair follows the head on every skinned tier (it has no LODs).
-        if self.groom.0 != rig.groom_gen {
-            for old in self.groom.1.drain(..) {
-                r.destroy_skinned(old);
-            }
-            match rig.groom.iter().map(|g| r.create_skinned(g)).collect::<Result<Vec<_>, _>>() {
-                Ok(grown) => self.groom = (rig.groom_gen, grown),
-                Err(e) => warn!("hair instances: {e}"),
-            }
-        }
-        if (0..=lods).any(wanted) {
-            let params = DrawParams { max_distance: skinned_end, ..tier_params(0, true) };
-            for (g, inst) in rig.groom.iter().zip(&mut self.groom.1) {
-                result = result.and(r.draw_skinned(g, inst, &self.pose, DVec3::ZERO, m, params));
-            }
-        }
         if let Err(e) = result {
             warn!("draw character: {e}");
         }
@@ -754,7 +776,7 @@ impl Character {
 
     pub fn dispose(self, r: &mut Renderer) {
         r.destroy_skinned(self.skinned);
-        for lod in self.skinned_lod.into_iter().chain(self.groom.1) {
+        for lod in self.skinned_lod {
             r.destroy_skinned(lod);
         }
     }
