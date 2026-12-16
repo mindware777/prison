@@ -100,8 +100,14 @@ it stops being visible on screen.
 | Ultra-close, to 1.5 m | Shadow PCF one step softer (inside `lod_near`, 4 m) | Original mesh | Original mesh |
 | Close, to 5 m | Normal maps and PCF as is | Original mesh | First simplified tier from where its error is ≈1 px |
 | Mid, 5–25 m | 〃 | LOD1 (about 35%), LOD2 (about 14%) from 15 m; shadows from an LOD2 proxy, only within 20 m | Each tier clustered 3× coarser (up to 3 tiers) |
-| Far, 25 m+ | 1-tap shadows; normal maps fade out over 25–37.5 m (`lod_far`) | Not drawn beyond 90 m | No shadows beyond size × 12 m (per part, 2–60 m) |
+| Far, 25 m+ | 1-tap shadows; normal maps fade out over 25–37.5 m (`lod_far`) | A baked pose of LOD2 shared by everyone on the same clip frame (no skinning, instanced); dithered out from 90 m | No shadows beyond size × 12 m (per part, 2–60 m) |
 
+- Tier switches crossfade: past a draw's `max_distance` the outgoing tier dissolves over `lod_fade` (15%) of the
+  distance while the incoming one fills in the complementary pixels of a 4×4 ordered dither, so nothing pops. Shadows
+  switch hard at the threshold.
+- Far crowd poses (`Rig::far_pose`): each looping clip is cut into frames at 10 per second (6–32 per clip), each frame
+  is LOD2 deformed once into a static mesh and cached per rig (256 at most), and every body beyond 25 m draws the
+  frame nearest its clip time. Bodies in a crossfade or a one-shot clip keep skinning LOD2.
 - Everything: culled when smaller than `min_pixels` (1 px) on screen, and from the shadow map below 2 px. The shading
   tier distances (`lod_near`, `lod_far`) and batch draw distances are multiplied by `draw_distance`.
 - `DrawParams.shadow_distance` is a per-draw shadow distance (0 = unlimited); `DrawParams.shadow_only` draws a
@@ -110,7 +116,14 @@ it stops being visible on screen.
   The prison compound (`compound.rs`) has its own draw and shadow distances per detail class.
 - Crowds: at most `GATHER_MAX` (16) crowd bodies per scene, and at most `CLOSE_MAX` (8) of them within
   `CLOSE_RADIUS` (6 m) of the player, where they'd be full-detail meshes (`scenes/play.rs`). Other agents keep living in
-  the sim without a body.
+  the sim without a body. A body keeps its agent while the agent stays in the place (no reshuffling as the player
+  moves), and bodies appear or vanish only outside the camera's view.
+- Walking (`scenes/nav.rs`): an occupancy grid rasterized from the colliders (grown by the body radius), A* plus string
+  pulling. The autopilot, scripted walks and the crowd follow these routes around tables and stools; sitting down and
+  standing up slide between the stand point and the seat.
+- Dialogue shots (`Play::hush`): while someone speaks or a choice is open, the floor behind the conversation in frame
+  is closed to the crowd. Bodies route around it and anyone already inside holds still (seated ones stay seated), so
+  nobody walks through the background. Guards running to a fight and brawlers are exempt.
 
 ## Assets
 

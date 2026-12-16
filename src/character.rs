@@ -6,11 +6,12 @@ mod hem;
 pub use hem::{enabled as cloth_enabled, set_enabled as set_cloth_enabled};
 pub use avatar::player_rig;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use atlas::asset::ModelData;
 use atlas::math::{DVec3, Mat4, Quat, Vec3};
-use atlas::render::{DrawParams, Model, Pose, Renderer, Retarget, RootMotion, SkinnedInstance};
+use atlas::render::{BakedPose, DrawParams, Model, Pose, Renderer, Retarget, RootMotion, SkinnedInstance};
 use atlas::{info, warn};
 
 use crate::assets::{Assets, CHARACTER_TEXTURES};
@@ -252,7 +253,13 @@ pub struct Rig {
     own: HashMap<String, usize>,
     /// Hips/pelvis node, for baking root motion.
     root: Option<usize>,
+    /// Far-tier poses: the coarsest LOD frozen at a few frames per looping
+    /// clip, shared by every distant body playing that clip (instanced).
+    far: RefCell<HashMap<FarKey, BakedPose>>,
 }
+
+/// A clip and a frame of it (see [`FAR_FPS`]).
+type FarKey = (Clip, u16);
 
 impl Rig {
     /// Has a TinyNeDO hem binding (see [`cloth_enabled`]).
@@ -289,7 +296,28 @@ impl Rig {
             pairs.iter().find(|(src, _)| *src == role).and_then(|(_, dst)| model.node(dst))
         });
         Self {
-            lod: Vec::new(), hem: None, gaze, scale: height / size, model, retarget, face, own, root }
+            lod: Vec::new(), hem: None, gaze, scale: height / size, model, retarget, face, own, root, far: RefCell::default() }
+    }
+
+    /// The far-tier pose for `key`, baking it from `pose` on first use.
+    /// `None` without LODs, when the cache is full, or if baking fails.
+    fn far_pose(&self, r: &mut Renderer, key: FarKey, pose: &Pose) -> Option<std::cell::Ref<'_, BakedPose>> {
+        let coarsest = self.lod.last()?;
+        if !self.far.borrow().contains_key(&key) {
+            if self.far.borrow().len() >= FAR_CACHE {
+                return None;
+            }
+            match r.bake_skinned(coarsest, pose) {
+                Ok(b) => {
+                    self.far.borrow_mut().insert(key, b);
+                }
+                Err(e) => {
+                    warn!("{}: far pose: {e}", self.model.name);
+                    return None;
+                }
+            }
+        }
+        std::cell::Ref::filter_map(self.far.borrow(), |m| m.get(&key)).ok()
     }
 
     pub fn own_clip(&self, name: &str) -> Option<usize> {
@@ -297,7 +325,7 @@ impl Rig {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Clip {
     Lib(Motion),
     /// One of the rig's own animations, looping.
@@ -319,6 +347,9 @@ pub struct Character {
     time: f32,
     speed: f32,
     fade: Option<(Pose, f32, f32)>,
+    /// The far-tier frame this pose stands for (looping clips only, not
+    /// while crossfading).
+    far: Option<FarKey>,
     /// Hide meshes (e.g. a backpack) by part index.
     pub hidden: Vec<usize>,
 }
@@ -342,6 +373,7 @@ impl Character {
             time: 0.0,
             speed: 1.0,
             fade: None,
+            far: None,
             hidden: Vec::new(),
         })
     }
@@ -387,6 +419,16 @@ impl Character {
         self.time += dt * self.speed;
         let rig = &rigs[self.rig];
         let model = &rig.model;
+        let cycle = match self.clip {
+            Clip::Lib(m) if m.looping() => Some(lib.duration(m)),
+            Clip::Lib(_) => None,
+            Clip::Own(a) => model.animations.get(a).map(|a| a.duration),
+        };
+        self.far = cycle.filter(|&d| d > 0.0 && self.fade.is_none()).map(|d| {
+            let frames = (d * FAR_FPS).round().clamp(FAR_FRAMES.0, FAR_FRAMES.1);
+            let phase = (self.time / d).rem_euclid(1.0);
+            (self.clip, ((phase * frames) as u16).min(frames as u16 - 1))
+        });
         match self.clip {
             Clip::Lib(m) => {
                 if let Some(&a) = lib.clips.get(&m) {
@@ -447,30 +489,76 @@ impl Character {
     }
 
     /// Draws by distance from the camera: the full model in close-up,
-    /// coarser copies further out ([`LOD_BEYOND`]), nothing beyond
-    /// [`HIDE_BEYOND`] (which also skips its skinning). Shadows only within
-    /// [`SHADOW_WITHIN`].
+    /// coarser copies further out ([`LOD_BEYOND`]), a shared baked pose of
+    /// the coarsest copy beyond [`FAR_BEYOND`] (no skinning), nothing
+    /// beyond [`HIDE_BEYOND`]. Distances scale with the quality's draw
+    /// distance. Neighbouring tiers overlap across the renderer's dithered
+    /// crossfade band, so both are drawn there and nothing pops.
+    ///
+    /// Shadows: the full model casts its own up to the first threshold,
+    /// then the coarsest copy stands in (to [`SHADOW_WITHIN`]).
     pub fn draw(&mut self, r: &mut Renderer, rigs: &[Rig]) {
+        let q = r.quality();
+        let (range, band) = (q.draw_distance, 1.0 + q.lod_fade.max(0.0));
         let cam = r.camera().position;
-        let d = (DVec3::new(self.pos.x as f64, self.pos.y as f64, self.pos.z as f64) - cam).length();
-        if d > HIDE_BEYOND {
+        // The renderer measures from the mesh centre: about the waist.
+        let center = self.pos + Vec3::Y * 0.9;
+        let d = (DVec3::new(center.x as f64, center.y as f64, center.z as f64) - cam).length();
+        if d > HIDE_BEYOND * range * band + DRAW_SLACK {
             return;
         }
         let m = self.matrix(rigs);
         let rig = &rigs[self.rig];
-        let lods = rig.lod.len().min(self.skinned_lod.len());
-        let tier = LOD_BEYOND.iter().take_while(|&&at| d > at).count().min(lods);
-        // The shadow comes from the coarsest copy (a proxy) when there is one.
-        let proxy = lods > 0 && tier < lods;
-        let params = DrawParams { tint: self.tint, cast_shadow: !proxy, shadow_distance: SHADOW_WITHIN, ..Default::default() };
-        let mut result = if tier == 0 {
-            r.draw_skinned(&rig.model, &mut self.skinned, &self.pose, DVec3::ZERO, m, params)
-        } else {
-            r.draw_skinned(&rig.lod[tier - 1], &mut self.skinned_lod[tier - 1], &self.pose, DVec3::ZERO, m, params)
+        let lods = rig.lod.len().min(self.skinned_lod.len()).min(LOD_BEYOND.len());
+        // Tier k covers [edges[k], edges[k + 1]] (scaled by `range`); the
+        // last skinned tier hands over to the baked far pose.
+        let mut edges = [0.0; LOD_BEYOND.len() + 3];
+        edges[1..=lods].copy_from_slice(&LOD_BEYOND[..lods]);
+        let far = self.far.filter(|_| lods > 0);
+        let skinned_end = if far.is_some() { FAR_BEYOND } else { HIDE_BEYOND };
+        edges[lods + 1] = skinned_end;
+        edges[lods + 2] = HIDE_BEYOND;
+        let wanted = |k: usize| d + DRAW_SLACK >= edges[k] * range && d - DRAW_SLACK <= edges[k + 1] * range * band;
+        let tier_params = |k: usize, cast: bool| DrawParams {
+            tint: self.tint,
+            cast_shadow: cast,
+            shadow_distance: SHADOW_WITHIN,
+            min_distance: edges[k],
+            max_distance: edges[k + 1],
+            ..Default::default()
         };
-        if proxy && d <= SHADOW_WITHIN {
-            let shadow = DrawParams { shadow_only: true, shadow_distance: SHADOW_WITHIN, ..Default::default() };
+
+        let mut result = Ok(());
+        // Skinned tiers: 0 is the full model, k > 0 is `lod[k - 1]`.
+        for k in (0..=lods).filter(|&k| wanted(k)) {
+            let coarsest = lods > 0 && k == lods;
+            let params = tier_params(k, k == 0 || coarsest);
+            result = result.and(if k == 0 {
+                r.draw_skinned(&rig.model, &mut self.skinned, &self.pose, DVec3::ZERO, m, params)
+            } else {
+                r.draw_skinned(&rig.lod[k - 1], &mut self.skinned_lod[k - 1], &self.pose, DVec3::ZERO, m, params)
+            });
+        }
+        // Shadow proxy between the full model and the coarsest tier.
+        if lods > 1 && d + DRAW_SLACK >= edges[1] * range && d - DRAW_SLACK <= (edges[lods] * range).min(SHADOW_WITHIN * range) {
+            let shadow = DrawParams {
+                shadow_only: true,
+                shadow_distance: SHADOW_WITHIN,
+                min_distance: edges[1],
+                max_distance: edges[lods],
+                ..Default::default()
+            };
             result = result.and(r.draw_skinned(&rig.lod[lods - 1], &mut self.skinned_lod[lods - 1], &self.pose, DVec3::ZERO, m, shadow));
+        }
+        if let Some(key) = far.filter(|_| wanted(lods + 1)) {
+            match rig.far_pose(r, key, &self.pose) {
+                Some(baked) => r.draw_baked(&baked, DVec3::ZERO, m, tier_params(lods + 1, false)),
+                // Cache full or bake failed: keep skinning the coarsest copy.
+                None => {
+                    let params = DrawParams { min_distance: edges[lods + 1], max_distance: HIDE_BEYOND, ..tier_params(lods, false) };
+                    result = result.and(r.draw_skinned(&rig.lod[lods - 1], &mut self.skinned_lod[lods - 1], &self.pose, DVec3::ZERO, m, params));
+                }
+            }
         }
         if let Err(e) = result {
             warn!("draw character: {e}");
@@ -553,7 +641,18 @@ pub fn inmate_texture(data: &mut ModelData, hue: [f32; 3]) {
 const LOD_BEYOND: [f32; 2] = [5.0, 15.0];
 const LOD_CELLS: [f32; 2] = [0.022, 0.05];
 const SHADOW_WITHIN: f32 = 20.0;
-const HIDE_BEYOND: f32 = 90.0;
+/// Beyond this a body is a baked pose of the coarsest copy (see
+/// [`Rig::far_pose`]) rather than skinned every frame.
+const FAR_BEYOND: f32 = 25.0;
+pub const HIDE_BEYOND: f32 = 90.0;
+/// Far-tier frames per second of clip, and the per-clip floor and cap.
+const FAR_FPS: f32 = 10.0;
+const FAR_FRAMES: (f32, f32) = (6.0, 32.0);
+/// Baked poses kept per rig (beyond it, far bodies skin the coarsest copy).
+const FAR_CACHE: usize = 256;
+/// Margin (m) for picking which tiers to submit around the thresholds: the
+/// renderer measures from the mesh centre, which this only approximates.
+const DRAW_SLACK: f32 = 0.5;
 
 /// The LOD copies of a character model, finest first.
 pub fn lod_models(r: &mut Renderer, data: &ModelData, name: &str) -> Vec<Model> {

@@ -16,6 +16,7 @@ use crate::areas::Seat;
 use crate::character::{Character, Clip, Motion};
 use crate::hud::{Objective, Ui};
 use crate::level::Aabb;
+use crate::scenes::nav::Nav;
 use crate::scenes::wakeup::{RIG_GUARD, RIG_INMATE, RIG_PLAYER, World, morning};
 use crate::sfx::BUS_AMBIENCE;
 use crate::sim::Sim;
@@ -28,6 +29,15 @@ use crate::story::Story;
 const WALK: f32 = 1.35;
 const RUN: f32 = 3.0;
 const RADIUS: f32 = 0.28;
+/// Sitting down and standing up slide the body between the stand point and
+/// the seat over this long (s) instead of snapping.
+const SEAT_GLIDE: f32 = 0.55;
+/// A walker re-plans its route this often (s), or when its target moves.
+const REPLAN: f32 = 1.5;
+/// Crowd bodies appear and vanish only outside this half-angle of the
+/// camera's view (rad), or beyond `VIEW_FAR` m.
+const VIEW_HALF_ANGLE: f32 = 1.05;
+const VIEW_FAR: f32 = 45.0;
 
 fn smooth(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
@@ -74,6 +84,74 @@ pub struct Body {
     pub name: Option<&'static str>,
     /// Idle clip (variety).
     pub idle: Clip,
+    /// The seat it sits on (to stand up toward its stand point).
+    sat: Option<Seat>,
+    /// Sliding into or out of a seat.
+    glide: Option<Glide>,
+    route: Route,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Glide {
+    from: Vec3,
+    to: Vec3,
+    yaw_from: f32,
+    yaw_to: f32,
+    t: f32,
+}
+
+/// Waypoints toward a target (see [`Nav::path`]).
+#[derive(Default)]
+struct Route {
+    to: Vec2,
+    points: Vec<Vec2>,
+    age: f32,
+}
+
+impl Route {
+    /// The point to head for now on the way from `here` to `to`.
+    fn next(&mut self, nav: &Nav, here: Vec2, to: Vec2, dt: f32, extra: &dyn Fn(Vec2) -> bool) -> Vec2 {
+        self.age += dt;
+        if self.points.is_empty() || self.to.distance(to) > 0.3 || self.age > REPLAN {
+            self.points = nav.path(here, to, extra);
+            self.to = to;
+            self.age = 0.0;
+        }
+        while self.points.len() > 1 && self.points[0].distance(here) < 0.25 {
+            self.points.remove(0);
+        }
+        self.points.first().copied().unwrap_or(to)
+    }
+}
+
+/// The strip of floor behind a conversation, as framed by the camera:
+/// crowd bodies route around it and hold still inside it, so nobody walks
+/// through the background of a dialogue shot. (GTA's mission scripts do the
+/// same with ped blocking areas around scripted scenes.)
+#[derive(Clone, Copy, Debug)]
+pub struct Hush {
+    eye: Vec2,
+    dir: Vec2,
+    len: f32,
+}
+
+impl Hush {
+    /// Reaches this far (m) past the camera's look point.
+    const BEYOND: f32 = 8.0;
+
+    fn new(eye: Vec3, target: Vec3) -> Option<Self> {
+        let (eye, target) = (Vec2::new(eye.x, eye.z), Vec2::new(target.x, target.z));
+        let d = target - eye;
+        let len = d.length();
+        (len > 0.1).then(|| Self { eye, dir: d / len, len: len + Self::BEYOND })
+    }
+
+    pub fn contains(&self, p: Vec2) -> bool {
+        let rel = p - self.eye;
+        let along = rel.dot(self.dir);
+        // A wedge: 1 m half-width at the camera, opening about 17°.
+        along > 0.0 && along < self.len && (rel.x * self.dir.y - rel.y * self.dir.x).abs() < 1.0 + 0.3 * along
+    }
 }
 
 impl Body {
@@ -89,9 +167,15 @@ impl Body {
 /// Walls for walking and the camera.
 pub struct Walls {
     pub boxes: Vec<Aabb>,
+    pub nav: Nav,
 }
 
 impl Walls {
+    pub fn new(boxes: Vec<Aabb>) -> Self {
+        let nav = Nav::new(&boxes, RADIUS);
+        Self { boxes, nav }
+    }
+
     pub fn collide(&self, pos: Vec2, radius: f32) -> Vec2 {
         let mut p = pos;
         for c in &self.boxes {
@@ -244,7 +328,7 @@ impl Play {
             index,
             t: 0.0,
             bodies: Vec::new(),
-            walls: Walls { boxes },
+            walls: Walls::new(boxes),
             spots: Vec::new(),
             used: None,
             lines: Vec::new(),
@@ -286,7 +370,7 @@ impl Play {
     pub fn spawn(&mut self, r: &mut Renderer, w: &World, rig: usize, pos: Vec3, yaw: f32, agent: Option<AgentId>) -> usize {
         let idle = idle_clip(w, rig, 0);
         let ch = Character::new(r, &w.rigs, &w.lib, rig, pos, yaw, idle).expect("character");
-        self.bodies.push(Body { ch, agent, goal: Goal::Idle, run: false, visible: true, crowd: false, seat: None, waypoint: 0, seated: false, name: None, idle });
+        self.bodies.push(Body { ch, agent, goal: Goal::Idle, run: false, visible: true, crowd: false, seat: None, waypoint: 0, seated: false, name: None, idle, sat: None, glide: None, route: Route::default() });
         self.bodies.len() - 1
     }
 
@@ -325,7 +409,19 @@ impl Play {
         b.ch.pos = seat_origin(w, b.ch.rig, seat);
         b.ch.yaw = seat.yaw;
         b.seated = true;
+        b.sat = Some(seat);
+        b.glide = None;
         b.ch.restart(Clip::Lib(Motion::IdleSitting), 0.0);
+    }
+
+    /// The floor behind the current dialogue shot, while someone speaks
+    /// (thoughts don't count) or a choice is open (see [`Hush`]).
+    pub fn hush(&self) -> Option<Hush> {
+        let talking = self.lines.iter().any(|l| !l.thought && l.start + l.dur > self.t);
+        if !(talking || self.ask.is_some()) || self.cam_eye == Vec3::ZERO {
+            return None;
+        }
+        Hush::new(self.cam_eye, self.cam_target)
     }
 
     // --- Dialogue -------------------------------------------------------------
@@ -532,7 +628,9 @@ impl Play {
                         self.auto_wait = 0.0;
                     }
                 } else {
-                    let step = d.normalize_or_zero() * WALK * dt;
+                    let here = Vec2::new(p.x, p.z);
+                    let next = self.bodies[0].route.next(&self.walls.nav, here, Vec2::new(s.pos.x, s.pos.z), dt, &|_| false);
+                    let step = (next - here).normalize_or_zero() * WALK * dt;
                     self.move_player(w, step, dt, false);
                     self.cam_yaw += angle_diff(self.cam_yaw, self.bodies[0].ch.yaw) * (dt * 1.5).min(1.0);
                 }
@@ -584,7 +682,9 @@ impl Play {
             .map(|(i, _)| i)
     }
 
-    /// Moves and animates every body toward its goal.
+    /// Moves and animates every body toward its goal. Walkers follow grid
+    /// routes around walls and furniture; crowd bodies also keep clear of a
+    /// dialogue shot's background ([`Play::hush`]).
     fn drive_bodies(&mut self, w: &World, dt: f32) {
         if let Some(g) = self.player_goal
             && let Some(b) = self.bodies.first_mut()
@@ -594,19 +694,48 @@ impl Play {
         let positions: Vec<Vec3> = self.bodies.iter().map(|b| b.ch.pos).collect();
         let ground = self.ground;
         let walls = &self.walls;
+        let hush = self.hush();
+        let hushed = |p: Vec2| hush.is_some_and(|h| h.contains(p));
         for (i, b) in self.bodies.iter_mut().enumerate() {
-            if !b.visible || (i == 0 && self.player_goal.is_none()) {
+            if !b.visible {
                 continue;
             }
-            // Leaving a seat.
+            // Sliding into or out of a seat.
+            if let Some(g) = &mut b.glide {
+                g.t += dt / SEAT_GLIDE;
+                let k = smooth(g.t);
+                b.ch.pos = g.from.lerp(g.to, k);
+                b.ch.yaw = g.yaw_from + angle_diff(g.yaw_from, g.yaw_to) * k;
+                if g.t >= 1.0 {
+                    b.glide = None;
+                }
+                continue;
+            }
+            if i == 0 && self.player_goal.is_none() {
+                continue;
+            }
+            let here = Vec2::new(b.ch.pos.x, b.ch.pos.z);
+            // A crowd body in the shot's background holds still (seated
+            // ones stay seated) until the dialogue ends; guards running to
+            // a fight and brawlers carry on.
+            let yields = b.crowd && !b.run && !matches!(b.goal, Goal::Brawl(_));
+            if yields && hushed(here) {
+                if !b.seated {
+                    b.ch.play(b.idle, 0.4);
+                }
+                continue;
+            }
+            // Leaving a seat: slide back to its stand point.
             if b.seated && !matches!(b.goal, Goal::Sit(_)) {
                 b.seated = false;
-                if let Some(s) = b.seat.take().or(None) {
-                    let _ = s;
-                }
-                let back = b.ch.forward() * -0.6;
-                b.ch.pos = Vec3::new(b.ch.pos.x + back.x, ground, b.ch.pos.z + back.z);
-                b.ch.restart(b.idle, 0.2);
+                b.seat = None;
+                let to = match b.sat.take() {
+                    Some(s) => Vec3::new(s.stand.x, ground, s.stand.z),
+                    None => b.ch.pos - b.ch.forward() * 0.6,
+                };
+                b.glide = Some(Glide { from: b.ch.pos, to: Vec3::new(to.x, ground, to.z), yaw_from: b.ch.yaw, yaw_to: b.ch.yaw, t: 0.0 });
+                b.ch.restart(b.idle, SEAT_GLIDE);
+                continue;
             }
             let target = match b.goal {
                 Goal::Go { pos, .. } => Some(pos),
@@ -619,31 +748,47 @@ impl Play {
                 _ => None,
             };
             if let Some(t) = target {
-                let d = Vec2::new(t.x - b.ch.pos.x, t.z - b.ch.pos.z);
-                let len = d.length();
+                let goal = Vec2::new(t.x, t.z);
+                let len = goal.distance(here);
                 if len > 0.15 {
                     let speed = if b.run { RUN } else { WALK };
-                    let step = d / len * (speed * dt).min(len);
-                    let mut np = Vec2::new(b.ch.pos.x + step.x, b.ch.pos.z + step.y);
-                    // Crowd bodies keep out of walls and furniture; story
-                    // characters go where the script puts them.
-                    if b.crowd {
+                    // Brawlers circle each other at arm's length: no routing.
+                    let next = if matches!(b.goal, Goal::Brawl(_)) {
+                        goal
+                    } else if yields {
+                        b.route.next(&walls.nav, here, goal, dt, &hushed)
+                    } else {
+                        b.route.next(&walls.nav, here, goal, dt, &|_| false)
+                    };
+                    let d = next - here;
+                    // As close as it gets (the target is inside furniture, or
+                    // across the dialogue strip): stand there instead.
+                    let stuck = d.length() < 0.02;
+                    let step = d.normalize_or_zero() * (speed * dt).min(d.length());
+                    let mut np = here + step;
+                    // Crowd bodies and the player keep out of walls and
+                    // furniture; story characters go where the script puts
+                    // them (their routes already avoid obstacles).
+                    if b.crowd || i == 0 {
                         np = walls.collide(np, RADIUS);
                     }
                     b.ch.pos = Vec3::new(np.x, ground, np.y);
-                    let want = d.x.atan2(d.y);
-                    b.ch.yaw += angle_diff(b.ch.yaw, want) * (dt * 8.0).min(1.0);
-                    b.ch.play(if b.run { Clip::Lib(Motion::Jog) } else { walk_clip(w, b.ch.rig) }, 0.25);
-                    continue;
+                    if d.length_squared() > 1e-6 {
+                        b.ch.yaw += angle_diff(b.ch.yaw, d.x.atan2(d.y)) * (dt * 8.0).min(1.0);
+                    }
+                    if !stuck {
+                        b.ch.play(if b.run { Clip::Lib(Motion::Jog) } else { walk_clip(w, b.ch.rig) }, 0.25);
+                        continue;
+                    }
                 }
             }
             match b.goal {
                 Goal::Sit(s) => {
                     if !b.seated {
                         b.seated = true;
-                        b.ch.pos = seat_origin(w, b.ch.rig, s);
-                        b.ch.yaw = s.yaw;
-                        b.ch.play(Clip::Lib(Motion::IdleSitting), 0.3);
+                        b.sat = Some(s);
+                        b.glide = Some(Glide { from: b.ch.pos, to: seat_origin(w, b.ch.rig, s), yaw_from: b.ch.yaw, yaw_to: s.yaw, t: 0.0 });
+                        b.ch.play(Clip::Lib(Motion::IdleSitting), SEAT_GLIDE);
                     }
                 }
                 Goal::Go { face, .. } => {
@@ -717,7 +862,16 @@ impl Play {
         let player = self.bodies.first().map_or(Vec3::ZERO, |b| b.ch.pos);
         if self.crowd_timer <= 0.0 {
             self.crowd_timer = 0.3;
-            // Who should have a body: nearest awake agents in these places.
+            // Bodies appear and vanish only where the camera doesn't look
+            // (anywhere at the scene's start, to fill the room at once).
+            let (eye, fwd) = (self.cam_eye, (self.cam_target - self.cam_eye).normalize_or_zero());
+            let fresh = self.t < 1.0 || eye == Vec3::ZERO;
+            let hidden = |p: Vec3| {
+                let to = p + Vec3::Y - eye;
+                let d = to.length();
+                fresh || d >= VIEW_FAR || (d >= 1.5 && to.dot(fwd) <= d * VIEW_HALF_ANGLE.cos())
+            };
+            // Who may have a body: awake agents in these places.
             let mut inmates = Vec::new();
             let mut guards = Vec::new();
             for (id, a) in sim.agents.iter() {
@@ -732,36 +886,50 @@ impl Play {
             }
             inmates.sort_by(|a, b| a.0.total_cmp(&b.0));
             guards.sort_by(|a, b| a.0.total_cmp(&b.0));
-            // Guards first (there are few), then the nearest inmates, within
-            // the gathering caps: bodies are the costliest thing to draw, and
-            // a crowd packed around the camera is all full-detail meshes.
-            let mut want: Vec<AgentId> = guards.iter().take(cfg.max_guards.min(GATHER_MAX)).map(|x| x.1).collect();
-            let mut close = guards.iter().take(want.len()).filter(|x| x.0 < CLOSE_RADIUS).count();
-            for &(d, id) in &inmates {
-                if want.len() >= GATHER_MAX || want.len() >= cfg.max_guards.min(GATHER_MAX) + cfg.max_inmates {
-                    break;
-                }
-                if d < CLOSE_RADIUS {
-                    if close >= CLOSE_MAX {
-                        continue;
+            // Within the gathering caps (bodies are the costliest thing to
+            // draw, and a crowd packed around the camera is all full-detail
+            // meshes): first everyone who already has a body, so the set
+            // doesn't churn as the player moves, then guards (there are
+            // few), then the nearest inmates.
+            let cap_guards = cfg.max_guards.min(GATHER_MAX);
+            let cap_total = (cap_guards + cfg.max_inmates).min(GATHER_MAX);
+            let embodied: Vec<AgentId> = self.bodies.iter().filter(|b| b.crowd).filter_map(|b| b.agent).collect();
+            let mut want: Vec<AgentId> = Vec::new();
+            let (mut n_guards, mut close) = (0, 0);
+            for keep in [true, false] {
+                for (is_guard, list) in [(true, &guards), (false, &inmates)] {
+                    for &(d, id) in list.iter() {
+                        if embodied.contains(&id) != keep || want.len() >= cap_total || (is_guard && n_guards >= cap_guards) {
+                            continue;
+                        }
+                        if d < CLOSE_RADIUS {
+                            if !keep && close >= CLOSE_MAX {
+                                continue;
+                            }
+                            close += 1;
+                        }
+                        n_guards += is_guard as usize;
+                        want.push(id);
                     }
-                    close += 1;
                 }
-                want.push(id);
             }
-            // Release bodies no longer wanted (or whose agent left).
+            // Release bodies no longer wanted (or whose agent left), once out
+            // of sight.
             for b in self.bodies.iter_mut().filter(|b| b.crowd && b.agent.is_some()) {
                 let id = b.agent.expect("agent");
-                if !want.contains(&id) {
+                if !want.contains(&id) && hidden(b.ch.pos) {
                     sim.release(id);
                     b.agent = None;
                     b.visible = false;
                     b.seat = None;
                     b.seated = false;
+                    b.sat = None;
+                    b.glide = None;
                 }
             }
+            let mut count = self.bodies.iter().filter(|b| b.crowd && b.agent.is_some()).count();
             for id in want {
-                if self.bodies.iter().any(|b| b.agent == Some(id)) {
+                if count >= cap_total || self.bodies.iter().any(|b| b.agent == Some(id)) {
                     continue;
                 }
                 let a = sim.agent(id).expect("agent");
@@ -770,6 +938,10 @@ impl Play {
                 pos.y = cfg.ground;
                 let p = self.walls.collide(Vec2::new(pos.x, pos.z), RADIUS);
                 pos = Vec3::new(p.x, cfg.ground, p.y);
+                if !hidden(pos) {
+                    continue;
+                }
+                count += 1;
                 let seed = a.seed;
                 let i = match self.bodies.iter().position(|b| b.crowd && b.agent.is_none() && b.ch.rig == rig) {
                     Some(i) => i,
@@ -789,6 +961,9 @@ impl Play {
                 b.waypoint = seed as usize % cfg.patrol.len().max(1);
                 b.goal = Goal::Idle;
                 b.seated = false;
+                b.sat = None;
+                b.glide = None;
+                b.route = Route::default();
                 sim.embody(id);
             }
         }
@@ -885,6 +1060,8 @@ impl Play {
             b.visible = false;
             b.seat = None;
             b.seated = false;
+            b.sat = None;
+            b.glide = None;
         }
     }
 
@@ -961,7 +1138,7 @@ impl Play {
         }
         let eye = self.cam_eye;
         for (i, b) in self.bodies.iter_mut().enumerate() {
-            if !b.visible || b.ch.pos.distance(eye) > 40.0 {
+            if !b.visible {
                 continue;
             }
             if i == 0 && (eye - (b.ch.pos + Vec3::new(0.0, 1.0, 0.0))).length() < 0.5 {

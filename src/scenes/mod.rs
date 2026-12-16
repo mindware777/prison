@@ -9,6 +9,7 @@ pub mod creator;
 pub mod hall;
 pub mod laundry;
 pub mod mess;
+pub mod nav;
 pub mod night;
 pub mod play;
 pub mod wakeup;

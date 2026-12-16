@@ -233,6 +233,8 @@ fn mess_hall(b: &mut Builder, k: &Kit, x: &Extra, p: &Props) -> Mess {
             for side in [-1.0f32, 1.0] {
                 for off in [-1.0f32, 0.0, 1.0] {
                     let (sx, sz) = (tx + off, tz + side * 0.66);
+                    // Stools block walking (furniture: the camera passes over).
+                    b.block(Vec3::new(sx - 0.18, 0.0, sz - 0.18), Vec3::new(sx + 0.18, 0.0, sz + 0.18), true);
                     if !modelled {
                         b.solid(k.steel, Vec3::new(sx - 0.03, 0.1, tz.min(sz)), Vec3::new(sx + 0.03, 0.16, tz.max(sz)));
                         b.pipe(k.steel.mat, Vec3::new(sx, 0.13, sz), Vec3::new(sx, 0.44, sz), 0.035);
