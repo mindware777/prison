@@ -256,10 +256,16 @@ impl Game for Prison {
             game.baked = true;
             return Ok(game);
         }
-        // Debug: PRISON_FXAA=0 turns anti-aliasing off (to compare edges).
-        if std::env::var("PRISON_FXAA").is_ok_and(|v| v == "0") {
+        // Debug: PRISON_FXAA=0 turns anti-aliasing off (to compare edges);
+        // PRISON_POST=0 turns bloom and the film grade off.
+        let off = |name: &str| std::env::var(name).is_ok_and(|v| v == "0");
+        if off("PRISON_FXAA") || off("PRISON_POST") {
             let r = e.renderer();
-            let q = atlas::render::Quality { fxaa: false, ..*r.quality() };
+            let mut q = *r.quality();
+            q.fxaa &= !off("PRISON_FXAA");
+            if off("PRISON_POST") {
+                (q.bloom, q.grade) = (0.0, 0.0);
+            }
             r.set_quality(q);
         }
         #[cfg(feature = "video")]
