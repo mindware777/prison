@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the shippable Linux archive of EVERWORLD: PRISON.
+"""Build the shippable Linux archive of Prison.
 
     python3 tools/package.py [--out dist] [--skip-build] [--no-check] [--display]
 
@@ -56,7 +56,7 @@ CREDITS = [
     ("animations/kinemiq/", "Animations: KinemIQ Free Game Animations (https://kinemiq.itch.io/free-game-animations) — CC0"),
     ("fonts/notosanskr", "Noto Sans KR — SIL Open Font License 1.1 (licenses/OFL-NotoSansKR.txt)"),
     ("custom/", "Characters and the cell window: made for this game in Blender from CC0 sources\n"
-     "  (VitruvianGodot base character, Poly Haven textures)"),
+     "  (VitruvianGodot, Blender Studio Human Base Meshes v1.4.1, Poly Haven textures)"),
     ("sounds/", "Sound effects: made for this game"),
 ]
 
@@ -88,7 +88,7 @@ def credits_for(sources):
     if missing:
         sys.exit("no credit for these baked files (add them to CREDITS in tools/package.py):\n  " + "\n  ".join(missing))
     lines = [
-        "EVERWORLD: PRISON — credits",
+        "Prison — credits",
         "",
         "Built on the ATLAS engine (Apache License 2.0, licenses/ATLAS-LICENSE.txt).",
         "Cloth simulation: tinyNeDO (Apache License 2.0, licenses/tinyNeDO-LICENSE.txt, licenses/tinyNeDO-NOTICE.txt).",

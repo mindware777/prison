@@ -1,104 +1,163 @@
 # Prison
 
-감옥 수감자로 시작하는 **GTA 스타일 3D 오픈월드** 프로젝트.
+A **GTA-style 3D open world** that starts with the player as a prison inmate.
 
-- 엔진: **ATLAS** (Rust + Vulkan 1.3), PC 타겟 — Godot 4.6에서 전환
-- 목표: GTA6에 가까운 환경 비주얼, 감옥 블록/야드에서 시작해 도시로 확장
-- 현재 단계: **EVERWORLD: PRISON 데모** — 장면 1~7 전부 플레이 가능 (선택이 다음 장면으로 이어짐, 그래픽은 블록아웃)
-- 언어: 영어 기본 내장, 한국어는 설정에서 고르면 언어 팩을 내려받고 재시작 후 적용
+- Engine: **ATLAS** (Rust + Vulkan 1.3), PC target (moved over from Godot 4.6)
+- Goal: environment visuals close to GTA 6; start in the cell block and yard, then grow into a city
+- Current stage: **Prison demo**: scenes 1–7 are all playable (choices carry into the next scene; graphics are blockout)
+- Languages: English is built in; picking Korean in Options downloads its language pack, applied after a restart
 
-## 실행
+## Running
 
 ```bash
-python3 tools/make_fonts.py   # 최초 1회: NotoSansKR 가변 폰트 → Regular/Medium/Bold 정적 인스턴스 (fontTools 필요)
-cargo run --release           # ../atlas 엔진을 경로 의존성으로 빌드
+python3 tools/make_fonts.py   # once: NotoSansKR variable font → Regular/Medium/Bold static instances (needs fontTools)
+cargo run --release           # builds the ../atlas engine as a path dependency
 ```
 
-| 키 | 동작 |
+| Key | Action |
 |---|---|
-| `↑ ↓` · `Enter` | 메뉴 선택 (타이틀: 시작 / 설정 / 종료) |
-| `N` / `B` / `R` | 다음 장면 / 이전 장면 / 다시 시작 |
-| `1` `2` `3` 또는 `↑ ↓` + `Enter` | 대화 선택지 |
-| `Space` | 인트로 건너뛰기 |
-| `WASD` · 마우스 · `Shift` · `E` | 이동 · 시점 · 달리기 · 상호작용 |
-| `F1` | HUD 켜기/끄기 (영상 촬영용) |
-| `F3` | 인구 시뮬레이션 오버레이 (전 수감자·간수 지도, LOD 단계, 비용) |
-| `Esc` | 일시 정지 메뉴 (계속 / 설정 / 타이틀 / 종료) |
+| `↑ ↓` · `Enter` | Menu (title: Start / Character / Options / Quit) |
+| Character screen | `← →` color · `↑ ↓` item (hair color / skin tone) · `Q E` turn · `Z` face/full body · `Enter` apply · `Esc` back. The choice is saved to `look.cfg` in the user data folder and used in every scene |
+| `N` / `B` / `R` | Next scene / previous scene / restart |
+| `1` `2` `3` or `↑ ↓` + `Enter` | Dialogue choices |
+| `Space` | Skip the intro |
+| `WASD` · mouse · `Shift` · `E` | Move · look · run · interact |
+| `F1` | HUD on/off (for filming) |
+| `F3` | Population sim overlay (map of every inmate and guard, LOD tiers, cost) |
+| `F12` | Developer window (dev builds only): once = FPS and frame time, twice = full panel (render options, debug views, scene jump, story values; ↑↓←→/Enter), three times = close |
+| `Esc` | Pause menu (Continue / Options / Title / Quit) |
 
-언어·해상도·음량은 **설정** 메뉴에서 바꾸고 `settings.cfg`에 저장되며, 해상도처럼 **재시작 후 적용**된다.
-한국어를 고르면 `lang/ko.lang`을 GitHub(`raw.githubusercontent.com/mindware777/prison/main/lang/`)에서 받아
-검증한 뒤 사용자 데이터 폴더(`~/.local/share/prison/lang/`, Windows `%APPDATA%\prison\lang\`)에 설치한다.
-수직동기·오디오 장치(`vsync`, `audio_device`)는 `settings.cfg`에서 직접 바꾼다.
-Linux는 ALSA(`libasound2`, PipeWire/PulseAudio 환경이면 그쪽으로 연결), Windows는 WASAPI로 소리를 낸다.
-장면 설명은 [docs/first-scene.md](docs/first-scene.md)(장면 1)와 [docs/demo.md](docs/demo.md)(장면 2~7, 선택과 결과, 언어 팩), 필요한 엔진 그래픽 기능은
-[docs/graphics-todo.md](docs/graphics-todo.md), 교도소 전체 NPC 시뮬레이션 구조는
-[docs/sim-architecture.md](docs/sim-architecture.md) (`prison --sim-bench`로 렌더러 없이 하루를 돌려 볼 수 있다).
+Language, resolution and volume are changed in **Options** and saved to `settings.cfg`; like the resolution,
+they **apply after a restart**. Picking Korean downloads `lang/ko.lang` from GitHub
+(`raw.githubusercontent.com/mindware777/prison/main/lang/`), checks it, and installs it in the user data folder
+(`~/.local/share/prison/lang/`, on Windows `%APPDATA%\prison\lang\`).
+Vsync and the audio device (`vsync`, `audio_device`) are edited in `settings.cfg` directly.
+Sound goes through ALSA on Linux (`libasound2`; routed to PipeWire/PulseAudio when they run) and WASAPI on Windows.
+Scene notes are in [docs/first-scene.md](docs/first-scene.md) (scene 1) and [docs/demo.md](docs/demo.md) (scenes 2–7,
+choices and outcomes, language packs); engine graphics features still needed are in
+[docs/graphics-todo.md](docs/graphics-todo.md); the prison-wide NPC simulation is described in
+[docs/sim-architecture.md](docs/sim-architecture.md) (`prison --sim-bench` runs a day without the renderer).
 
-## 배포 빌드 (Linux)
+## Release build (Linux)
 
 ```bash
-python3 tools/package.py      # → dist/prison-<버전>-linux-x86_64.tar.gz
+python3 tools/package.py      # → dist/prison-<version>-linux-x86_64.tar.gz
 ```
 
-`cargo build --profile dist`(LTO·strip) → `prison --bake`로 게임이 실제로 읽는 것만
-미리 쿡해서 `data/prison.apak` 하나로 묶는다(원본 에셋·아트·도구는 안 들어간다) →
-README·CREDITS·라이선스를 붙여 압축 → 임시 폴더에 풀어 빈 홈으로 실행해 본다.
-CREDITS는 팩에 들어간 원본 파일 목록에서 만들어지며, 표기가 없는 파일이 있으면 실패한다
-(`tools/package.py`의 `CREDITS`에 추가). 굽기와 검사는 xvfb가 있으면 화면 없이 돈다.
+`cargo build --profile dist` (LTO, strip) → `prison --bake` pre-cooks only what the game actually reads into a single
+`data/prison.apak` (no source assets, art or tools) → adds README, CREDITS and licenses and compresses → unpacks into a
+temporary folder and runs it with an empty home. CREDITS is generated from the list of source files in the pack, and
+the build fails if a file has no credit (add it to `CREDITS` in `tools/package.py`). Baking and the check run
+headless when xvfb is available.
 
-배포본은 실행 파일 옆 `data/prison.apak`만 읽고, 설정은 `~/.config/prison/`,
-언어 팩은 `~/.local/share/prison/lang/`에 둔다. 소스 체크아웃에서는 지금처럼
-`assets/`·`cooked/`·`settings.cfg`를 쓴다.
+A release build reads only `data/prison.apak` next to the executable, keeps settings in `~/.config/prison/` and
+language packs in `~/.local/share/prison/lang/`. A source checkout keeps using `assets/`, `cooked/` and `settings.cfg`.
 
-## 데모 자동 녹화
+## Automatic demo recording
 
 ```bash
 python3 tools/record_demo.py
 ```
 
-현재 데모 순서대로 게임을 자동 진행하며 녹화하고, FilmCraft CLI로 약 5분짜리
-`demo/everworld-prison-demo.mp4`와 편집 가능한 `demo/everworld-prison-demo.fcproj`를 만든다.
-기본값은 빠른 초안용 640×360 · 15fps · 900kbps이며, `--width 1920 --height 1080 --fps 30 --bitrate-kbps 12000`으로 고화질 출력도 가능하다.
-원본 구간 클립·로그는 `demo/clips/`, FilmCraft 명령 로그는 `demo/build.log`,
-검증 결과는 `demo/verification.json`에 남는다. 주요 옵션: `--target-seconds 300`,
-`--output-dir demo`, `--width 640`, `--height 360`, `--fps 15`, `--bitrate-kbps 900`,
-`--record-only`, `--assemble-only`, `--timescale 1.0`, `--audio`, `--build`.
+Plays the game through in demo order while recording, and uses the FilmCraft CLI to build a roughly 5-minute
+`demo/prison-demo.mp4` and an editable `demo/prison-demo.fcproj`. The default is a quick draft at
+640×360 · 15 fps · 900 kbps; `--width 1920 --height 1080 --fps 30 --bitrate-kbps 12000` gives a high-quality output.
+Raw clips and logs go to `demo/clips/`, the FilmCraft command log to `demo/build.log`, and the verification result to
+`demo/verification.json`. Main options: `--target-seconds 300`, `--output-dir demo`, `--width 640`, `--height 360`,
+`--fps 15`, `--bitrate-kbps 900`, `--record-only`, `--assemble-only`, `--timescale 1.0`, `--audio`, `--build`.
 
-## 에셋
-
-에셋은 `assets/`에 있으며 Git에 커밋하지 않는다 (용량 + 라이선스).
-출처·라이선스·수동 다운로드 목록은 [ASSETS.md](ASSETS.md),
-Fab 카테고리 라이브러리는 [FAB_ASSETS.md](FAB_ASSETS.md),
-CC BY 표기는 [THIRD_PARTY_ASSETS.md](THIRD_PARTY_ASSETS.md),
-캐릭터 변환·스킨 계획은 [docs/character-pipeline.md](docs/character-pipeline.md) 참고.
-
-- 캐릭터 테스트 타깃: Free Nomad `assets/fab/free_nomad/Scavenger.glb`
-  (CC BY 4.0, 1.68m, 51본, `Take 001`, 4K PBR — 스킨 지원 후 사용)
+## Video mode (offline frame dump)
 
 ```bash
-python3 tools/fetch_assets.py          # CC0 에셋 전체 다운로드 (약 2 GB)
-python3 tools/fetch_assets.py --list   # 다운로드 목록 확인
+tools/record_video.sh                          # scenes 1–7, 960×540, 30 fps → out/video/<time>/
+SCENES=3-4 tools/record_video.sh out/laundry   # some scenes only
+HUD=0 tools/record_video.sh out/clean          # no HUD or subtitles
+SIZE=1920x1080 FPS=60 CRF=18 tools/record_video.sh out/hq   # high quality
+```
 
-python3 tools/fetch_fab.py             # Fab 무료 에셋 (GLB)
-python3 tools/fetch_fab.py --png       # + ATLAS용 PNG 텍스처 변환
+Not real time: **every frame is 1/FPS s of game time**, and every frame is read back from the GPU and piped to
+ffmpeg (libx264). Slow rendering only makes the recording take longer; the video never stutters (with software
+rendering at 960×540, about 0.4 s per frame → about 12 s per second of video). Every scene plays itself (the same
+autopilot as `PRISON_AUTO`) and chains into the next, and each scene is written to its own file — `scene_01.mp4` …
+`scene_07.mp4` and the ending `end.mp4` — for editing. Key hints and the skip button are hidden; sound isn't recorded.
+
+- Compiled only with the cargo feature `video` (`--target-dir target/video`). Normal builds and `tools/package.py`
+  releases contain no video-mode code.
+- The output size is the virtual X screen the script starts (`SIZE`). The 3D resolution and shadow quality are in
+  `video.cfg` in the output folder (written with low-quality defaults on the first run: `render_width/height` 960×540,
+  `shadow_resolution` 1024, `shadow_filter` 0, `draw_distance` 0.8); raise them there.
+- Environment (set by the script): `PRISON_VIDEO=<folder>`, `PRISON_VIDEO_FPS`, `PRISON_VIDEO_SCENES` (`1-7`),
+  `PRISON_VIDEO_CRF` (23), `PRISON_VIDEO_HUD` (`0` hides it).
+- Progress goes to `<folder>/game.log`: every 150 frames, update/render time, draw count and triangle count.
+
+## Rendering by distance
+
+Quality is split by distance from the camera: ultra-close gets the original, and farther away detail is cut as far as
+it stops being visible on screen.
+
+| Range | Shading (engine `Quality`) | Characters (`character.rs`) | Props (`props.rs`) |
+|---|---|---|---|
+| Ultra-close, to 1.5 m | Shadow PCF one step softer (inside `lod_near`, 4 m) | Original mesh | Original mesh |
+| Close, to 5 m | Normal maps and PCF as is | Original mesh | First simplified tier from where its error is ≈1 px |
+| Mid, 5–25 m | 〃 | LOD1 (about 35%), LOD2 (about 14%) from 15 m; shadows from an LOD2 proxy, only within 20 m | Each tier clustered 3× coarser (up to 3 tiers) |
+| Far, 25 m+ | 1-tap shadows; normal maps fade out over 25–37.5 m (`lod_far`) | Not drawn beyond 90 m | No shadows beyond size × 12 m (per part, 2–60 m) |
+
+- Everything: culled when smaller than `min_pixels` (1 px) on screen, and from the shadow map below 2 px. The shading
+  tier distances (`lod_near`, `lod_far`) and batch draw distances are multiplied by `draw_distance`.
+- `DrawParams.shadow_distance` is a per-draw shadow distance (0 = unlimited); `DrawParams.shadow_only` draws a
+  shadow-only proxy mesh.
+- Simplified meshes are made at load time by `atlas::asset::simplify` (grid vertex clustering that keeps skinning).
+  The prison compound (`compound.rs`) has its own draw and shadow distances per detail class.
+- Crowds: at most `GATHER_MAX` (16) crowd bodies per scene, and at most `CLOSE_MAX` (8) of them within
+  `CLOSE_RADIUS` (6 m) of the player, where they'd be full-detail meshes (`scenes/play.rs`). Other agents keep living in
+  the sim without a body.
+
+## Assets
+
+Assets live in `assets/` and aren't committed to Git (size and licensing).
+See [ASSETS.md](ASSETS.md) for sources, licenses and manual downloads,
+[FAB_ASSETS.md](FAB_ASSETS.md) for the Fab category library,
+[THIRD_PARTY_ASSETS.md](THIRD_PARTY_ASSETS.md) for CC BY credits,
+[docs/character-pipeline.md](docs/character-pipeline.md) for the character conversion and skinning plan, and
+[docs/prison-plan.md](docs/prison-plan.md) for the prison compound layout and how it is generated.
+
+The prison compound (cell houses 1–8, the spine, facilities, perimeter) is a GLB baked in Blender. Build it once in a
+new checkout; without it the game falls back to the old backdrop.
+
+```bash
+python3 tools/building/materials.py    # assets/custom/building/ material textures
+~/App/blender-5.3.0-linux-x64/blender -b --factory-startup --python-exit-code 1 \
+    -P tools/blender/prison.py -- game  # assets/custom/prison/prison.glb
+~/App/blender-5.3.0-linux-x64/blender -b --factory-startup --python-exit-code 1 \
+    -P tools/blender/props.py -- game   # assets/custom/props/*.glb (demo location props)
+```
+
+- Character test target: Free Nomad `assets/fab/free_nomad/Scavenger.glb`
+  (CC BY 4.0, 1.68 m, 51 bones, `Take 001`, 4K PBR)
+
+```bash
+python3 tools/fetch_assets.py          # download every CC0 asset (about 2 GB)
+python3 tools/fetch_assets.py --list   # show the download list
+
+python3 tools/fetch_fab.py             # free Fab assets (GLB)
+python3 tools/fetch_fab.py --png       # + convert textures to PNG for ATLAS
 ```
 
 - Poly Haven / ambientCG / KinemIQ / Kenney / VitruvianGodot: **CC0**
-- Fab CC BY 4.0: 출처 표기 후 사용 (`THIRD_PARTY_ASSETS.md`)
-- Fab Standard / Megascans / Mixamo: 상업 사용 가능, **원본 재배포 금지** → Git 커밋 금지
+- Fab CC BY 4.0: usable with credit (`THIRD_PARTY_ASSETS.md`)
+- Fab Standard / Megascans / Mixamo: commercial use allowed, **no redistribution of the originals** → never commit them
 
-## ATLAS 임포트 상태
+## ATLAS import status
 
-- 네이티브 glTF/GLB 임포터: `atlas-asset/src/gltf.rs`
-- 지원: 메시, base color 텍스처(PNG/baseline JPEG), 노드 TRS 애니메이션, **스킨**(JOINTS/WEIGHTS, 역바인드)
-- 미지원: 모프타깃, normal/roughness/metallic 텍스처, progressive JPEG, FBX
-- FBX는 바이너리면 `tools/fbx_to_glb.py`(Blender), ASCII면 Assimp + 후처리 도구로 GLB 변환
+- Native glTF/GLB importer: `atlas-asset/src/gltf.rs`
+- Supported: meshes, base color textures (PNG / baseline JPEG), node TRS animation, **skins** (JOINTS/WEIGHTS, inverse bind)
+- Not supported: morph targets, normal/roughness/metallic textures from glTF, progressive JPEG, FBX
+- FBX: binary files convert to GLB with `tools/fbx_to_glb.py` (Blender); ASCII files with Assimp plus the post-processing tools
 
-## 다음 단계
+## Next steps
 
-1. **감방 1칸 버티컬 슬라이스**: Free Prison Cell Sampler → `atlas-cook` → 씬 배치
-2. 복도/블록: PSX Cell Block + Abandoned Prison 프롭
-3. 식당/세탁실/운동장/경비실 확장
-4. Tokyo Takeshiba GLB(465 MB, 텍스처 압축 후) 도시 확장
-5. ATLAS 스킨 임포터 + `.amdl` v2 → Free Nomad(`Take 001`)로 애니메이션 검증
-6. Lore 도입 후 `assets/` 마이그레이션
+1. ~~One-cell vertical slice~~, ~~mess hall / laundry / yard~~, ~~ATLAS skin importer~~ (done)
+2. Prison compound: colliders and entrances for the GLB buildings outside Block 09, NPCs in the other cell houses
+3. Facility interiors and interactions (workshops, infirmary, segregation, main gate control)
+4. City expansion with Tokyo Takeshiba GLB (465 MB, after texture compression)
+5. Migrate `assets/` once Lore is in

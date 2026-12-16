@@ -59,6 +59,8 @@ pub enum Surface {
     Solid([f32; 4]),
     Color,
     Pbr([f32; 4]),
+    Fiber,
+    Skin([f32; 4]),
 }
 
 impl Assets {
@@ -102,6 +104,16 @@ impl Assets {
                 Surface::Color => {
                     let texture = Some(upload("color")?);
                     r.create_material(&MaterialDesc { color: [1.0; 4], texture, unlit: false })
+                }
+                Surface::Fiber => {
+                    let texture = upload("color")?;
+                    r.create_fiber_material(texture)
+                }
+                Surface::Skin(color) => {
+                    let texture = upload("color")?;
+                    let normal = upload("normal")?;
+                    let orm = upload("orm")?;
+                    r.create_skin_material(color, texture, normal, orm)
                 }
                 Surface::Pbr(color) => {
                     let texture = Some(upload("color")?);

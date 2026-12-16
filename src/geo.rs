@@ -29,17 +29,20 @@ impl Geo {
     /// repeat; UVs are world-anchored so neighbouring quads line up.
     pub fn quad(&mut self, o: Vec3, u: Vec3, v: Vec3, tile: f32, shade: Shade<'_>) {
         let n = u.cross(v).normalize_or_zero();
+        let (ax, ay) = uv_axes(n);
+        self.quad_mapped(o, u, v, &|p| Vec2::new(p.dot(ax) / tile, -p.dot(ay) / tile), shade);
+    }
+
+    /// As [`Geo::quad`], with UVs from `map(world position)`.
+    pub fn quad_mapped(&mut self, o: Vec3, u: Vec3, v: Vec3, map: &dyn Fn(Vec3) -> Vec2, shade: Shade<'_>) {
+        let n = u.cross(v).normalize_or_zero();
         let (lu, lv) = (u.length(), v.length());
         let (su, sv) = ((lu / 0.6).ceil().clamp(1.0, 24.0) as u32, (lv / 0.6).ceil().clamp(1.0, 24.0) as u32);
-        // World-anchored UV axes: pick the two world axes the face spans.
-        let a = n.abs();
-        let (ax, ay) = if a.y > a.x && a.y > a.z { (Vec3::X, Vec3::Z) } else if a.x > a.z { (Vec3::Z, Vec3::Y) } else { (Vec3::X, Vec3::Y) };
         let base = self.vertices.len() as u32;
         for j in 0..=sv {
             for i in 0..=su {
                 let p = o + u * (i as f32 / su as f32) + v * (j as f32 / sv as f32);
-                let uv = Vec2::new(p.dot(ax) / tile, -p.dot(ay) / tile);
-                self.vertex(p, n, uv, shade(p, n));
+                self.vertex(p, n, map(p), shade(p, n));
             }
         }
         let row = su + 1;
@@ -81,16 +84,23 @@ impl Geo {
 
     /// Cylinder between two points (bars, pipes, rails).
     pub fn cylinder(&mut self, a: Vec3, b: Vec3, radius: f32, sides: u32, shade: Shade<'_>) {
+        self.frustum(a, b, radius, radius, sides, shade);
+    }
+
+    /// Open cone section from `a` (radius `ra`) to `b` (radius `rb`).
+    pub fn frustum(&mut self, a: Vec3, b: Vec3, ra: f32, rb: f32, sides: u32, shade: Shade<'_>) {
         let axis = (b - a).normalize_or_zero();
         let side = if axis.y.abs() < 0.9 { axis.cross(Vec3::Y).normalize_or_zero() } else { axis.cross(Vec3::X).normalize_or_zero() };
         let up = side.cross(axis);
         let len = (b - a).length();
+        let slope = (ra - rb) / len.max(1e-6);
         let base = self.vertices.len() as u32;
         for i in 0..=sides {
             let t = i as f32 / sides as f32 * std::f32::consts::TAU;
-            let n = side * t.cos() + up * t.sin();
-            for (k, p) in [a, b].into_iter().enumerate() {
-                let q = p + n * radius;
+            let radial = side * t.cos() + up * t.sin();
+            let n = (radial + axis * slope).normalize_or_zero();
+            for (k, (p, r)) in [(a, ra), (b, rb)].into_iter().enumerate() {
+                let q = p + radial * r;
                 self.vertex(q, n, Vec2::new(i as f32 / sides as f32, k as f32 * len), shade(q, n));
             }
         }
@@ -99,6 +109,48 @@ impl Geo {
             self.indices.extend_from_slice(&[v, v + 3, v + 2, v, v + 1, v + 3]);
         }
     }
+}
+
+impl Geo {
+    /// Current (vertex, index) counts, for [`Geo::flip_since`].
+    pub fn mark(&self) -> (usize, usize) {
+        (self.vertices.len(), self.indices.len())
+    }
+
+    /// Turns everything emitted since `mark` inside out (the inner side
+    /// of a lamp shade or a ring).
+    pub fn flip_since(&mut self, mark: (usize, usize)) {
+        for v in &mut self.vertices[mark.0..] {
+            v.normal = v.normal.map(|c| -c);
+        }
+        for t in self.indices[mark.1..].as_chunks_mut::<3>().0 {
+            t.swap(1, 2);
+        }
+    }
+
+    /// Flat disk facing `normal` (lamp lenses, porthole glass, caps).
+    pub fn disk(&mut self, center: Vec3, normal: Vec3, radius: f32, sides: u32, shade: Shade<'_>) {
+        let n = normal.normalize_or_zero();
+        let side = if n.y.abs() < 0.9 { n.cross(Vec3::Y).normalize_or_zero() } else { n.cross(Vec3::X).normalize_or_zero() };
+        let up = n.cross(side);
+        let c = self.vertex(center, n, Vec2::splat(0.5), shade(center, n));
+        for i in 0..=sides {
+            let t = i as f32 / sides as f32 * std::f32::consts::TAU;
+            let d = side * t.cos() + up * t.sin();
+            let p = center + d * radius;
+            self.vertex(p, n, Vec2::new(0.5 + 0.5 * t.cos(), 0.5 + 0.5 * t.sin()), shade(p, n));
+        }
+        for i in 0..sides {
+            // side × up = n: rising angle is counter-clockwise from the front.
+            self.indices.extend_from_slice(&[c, c + 1 + i, c + 2 + i]);
+        }
+    }
+}
+
+/// World-anchored UV axes of a face: the two world axes it spans (U, V).
+pub fn uv_axes(n: Vec3) -> (Vec3, Vec3) {
+    let a = n.abs();
+    if a.y > a.x && a.y > a.z { (Vec3::X, Vec3::Z) } else if a.x > a.z { (Vec3::Z, Vec3::Y) } else { (Vec3::X, Vec3::Y) }
 }
 
 /// No darkening.

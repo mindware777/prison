@@ -2,11 +2,12 @@
 
 import json
 import struct
+import sys
 from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
-from scipy.ndimage import distance_transform_edt
+from scipy.ndimage import distance_transform_edt, gaussian_filter
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "assets/characters/VitruvianGodot/godot_project"
@@ -99,60 +100,85 @@ def face():
     pores = noise(610)
     variation = noise(53)
     d = grain * 0.00048 + pores * 0.00075 + variation * 0.00075
-    # Stubble along the jaw, fading towards the apples of the cheeks.
-    edge = 1.557 + 0.052 * sat((a - 0.017) / 0.049) ** 1.65
-    beard = sat((edge - z + d * 1.8) / 0.012) * sat((f - 0.007 + d) / 0.013) * sat((z - 1.496 + d) / 0.014)
-    whisker = (
-        sat((1.584 - a * 0.36 - z + d) / 0.005)
-        * sat((z - 1.566 + a * 0.16 + d) / 0.003)
-        * sat((0.032 - a + d) / 0.008)
-        * sat((f - 0.031) / 0.012)
+    # Darkest roots beneath the lip and at the front of the chin.
+    # Bone-space dimensions are adapted from the 09-0427 portrait guide.
+    front = sat((f - 0.042) / 0.019)
+    shadow = g((x + 0.0017) / 0.024) * g((z - 1.537) / 0.015) * front * sat((1.554 - z + d) / 0.006)
+    shadow += 0.18 * g(x / 0.008) * g((z - 1.554) / 0.003) * front
+    jaw = sat((a - 0.013) / 0.017) * sat((0.069 - a) / 0.02) * sat((f - 0.004) / 0.021)
+    shadow += (
+        0.29
+        * jaw
+        * sat((1.55 + 0.022 * sat((a - 0.027) / 0.035) - z + d) / 0.017)
+        * sat((z - 1.513 + d) / 0.011)
     )
-    whisker *= 0.66 + 0.34 * sat(a / 0.004)
-    side = (
-        sat((a - 0.054 + d) / 0.008)
-        * sat((f + 0.014 + d) / 0.008)
-        * sat((0.024 - f + d) / 0.006)
-        * sat((z - 1.583 + d) / 0.023)
-        * sat((1.657 - z) / 0.014)
-    )
-    shadow = np.maximum.reduce([beard, whisker, side])
     lip = g((z - 1.565) / 0.007) * g(a / 0.024) * sat((f - 0.056) / 0.012)
-    shadow *= 1 - lip
-    browline = 1.648 + 0.008 * sat((a - 0.009) / 0.034) - 0.006 * sat((a - 0.042) / 0.015)
+    browline = 1.648 + 0.007 * sat((a - 0.009) / 0.034) - 0.006 * sat((a - 0.042) / 0.016)
     brow = (
         sat((0.0052 - abs(z - browline) + d * 0.8) / 0.003)
         * sat((a - 0.007) / 0.009)
-        * sat((0.057 - a) / 0.015)
+        * sat((0.062 - a) / 0.015)
         * sat((f - 0.021) / 0.01)
     )
     orbit = g((a - 0.033) / 0.022) * g((z - 1.634) / 0.017) * sat((f - 0.024) / 0.01)
     lid = g((z - 1.634 - 0.005 * g((a - 0.033) / 0.012)) / 0.0017) * orbit
-    crease = g((z - 1.622 + 0.001 * pores) / 0.0015) * orbit
-    hair = sat((z - 1.694 + 0.034 * sat((a - 0.033) * 35) + 0.097 * sat((0.003 - f) * 10) + d * 2) / 0.013) * sat(
-        (z - 1.564) / 0.014
+    crease = g((z - 1.622 + 0.002 * g((a - 0.033) / 0.012)) / 0.0018) * orbit
+
+    # Keep the shaved temples open. The grow-out transitions into scalp
+    # colour below the actual hair, so distance mips retain the haircut.
+    def ramp(v):
+        t = sat(v)
+        return t * t * (3 - 2 * t)
+
+    line = (
+        1.689
+        + 0.007 * ramp((a - 0.026) / 0.026)
+        - 0.052 * ramp((a - 0.051) / 0.024)
+        - 0.11 * ramp((0.001 - f) / 0.111)
+        + 0.0017 * np.sin(x * 128)
     )
-    hair *= 1 - sat((a - 0.073) / 0.004) * sat((1.642 - z) / 0.01)
-    # A small healed interruption through the outer left brow.
+    line = np.maximum(line, 1.649 - 0.080 * ramp((-0.033 - f) / 0.070))
+    hair = ramp((z - line + 0.022 + d * 2) / 0.033) * (0.73 + 0.27 * ramp((z - line + 0.009) / 0.021))
+    hair *= 1 - ramp((a - 0.072) / 0.004) * ramp((1.65 - z) / 0.014)
     scar = g((x - 0.041 - 0.27 * (z - 1.65)) / 0.0015) * g((z - 1.653) / 0.014) * sat((f - 0.02) / 0.02)
-    dark = sat((shadow * 0.64 + brow * 0.95 + hair * 0.96) * (1 + 0.17 * pores + 0.22 * grain)) * (1 - 0.83 * scar)
-    base = source("face_bc") * np.array([1.015, 0.91, 0.84], dtype="f")
+    # Sub-pixel beard and brow hairs live in the mipmapped skin maps.
+    # Keep their fine direction at close range and coverage at a distance.
+    whiskers = gaussian_filter(grain, (2.7, 0.55))
+    whiskers = sat(0.56 + whiskers * 1.67)
+    shadow = sat(shadow * 1.32 + 0.14 * g(x / 0.038) * g((z - 1.534) / 0.016) * front)
+    root = shadow * (0.57 + 0.41 * whiskers)
+    brow *= 0.82 + 0.18 * sat(0.48 + 2.0 * gaussian_filter(grain, (0.52, 2.4)))
+    dark = sat((root + brow * 1.08 + hair * 1.23) * (1 + 0.06 * pores + 0.08 * grain)) * (1 - 0.83 * scar)
+    base = source("face_bc") * np.array([0.98, 0.87, 0.79], dtype="f")
+    cheek = g((a - 0.044) / 0.026) * g((z - 1.609) / 0.019) * sat((f - 0.015) / 0.025)
+    flush = cheek + 0.88 * g(a / 0.017) * g((z - 1.596) / 0.012) * front + 0.66 * lip
+    base[:, :, 0] -= 0.018 * flush
+    base[:, :, 1] += 0.015 * flush
+    base[:, :, 2] += 0.014 * flush
+    crinkles = (
+        front * g((z - 1.671) / 0.014) * g(x / 0.041) * (0.5 + 0.5 * np.cos(1200 * z + 3 * np.sin(x * 67))) ** 5
+    )
+    nasolabial = g((a - 0.016 - 0.49 * (1.593 - z)) / 0.0027) * g((z - 1.579) / 0.016) * front
+    marks = 0.066 * crinkles + 0.082 * nasolabial + 0.11 * crease
     base *= (
         1
-        + 0.018 * variation
-        + 0.018 * grain
-        + 0.01 * pores
-        - 0.33 * orbit
-        - 0.38 * lid
-        - 0.115 * crease
-        + 0.14 * scar
-        - 0.11 * lip
+        + 0.033 * variation
+        + 0.02 * grain
+        + 0.015 * pores
+        - 0.31 * orbit
+        - 0.4 * lid
+        + 0.15 * scar
+        - 0.16 * lip
+        - marks
     )[..., None]
-    base = base * (1 - dark[..., None]) + np.array([0.088, 0.052, 0.038], dtype="f") * dark[..., None]
+    base = base * (1 - dark[..., None]) + np.array([0.064, 0.040, 0.029], dtype="f") * dark[..., None]
     nm = source("face_n")
-    nm[:, :, :2] += rng.standard_normal((N, N, 2), dtype="f") * (0.013 + 0.07 * dark)[..., None]
-    rough = source("face_rough")[:, :, 0] * 0.32 + 0.365 + 0.18 * dark + 0.024 * pores
-    maps("face", base, nm, rough, 1 - 0.35 * orbit - 0.24 * shadow)
+    dy, dx = np.gradient(0.026 * pores - 0.7 * marks)
+    nm[:, :, 0] -= dx
+    nm[:, :, 1] += dy
+    nm[:, :, :2] += rng.standard_normal((N, N, 2), dtype="f") * (0.016 + 0.05 * dark)[..., None]
+    rough = source("face_rough")[:, :, 0] * 0.37 + 0.324 + 0.17 * dark + 0.026 * pores
+    maps("face", base, nm, rough, 1 - 0.42 * orbit - 0.32 * shadow - 0.49 * hair)
 
 
 def stamp(x, z, cx, cz, width, height, text):
@@ -170,7 +196,7 @@ def stamp(x, z, cx, cz, width, height, text):
     )
 
 
-def canvas(shirt):
+def canvas(shirt, tailored=False):
     x, z, f = raster("body", 2 if shirt else 1)
     a = abs(x)
     grain = noise(N)
@@ -181,13 +207,17 @@ def canvas(shirt):
         press = stamp(x, z, 0.074, 1.361, 0.079, 0.017, "INMATE") + stamp(
             x, z, 0.074, 1.337, 0.072, 0.018, "42873"
         )
+        if tailored:
+            press = stamp(x, z, 0.075, 1.352, 0.064, 0.013, "INMATE") + stamp(
+                x, z, 0.075, 1.333, 0.061, 0.014, "42873"
+            )
         back = stamp(-x, z, 0, 1.352, 0.245, 0.058, "INMATE") + stamp(-x, z, 0, 1.282, 0.147, 0.042, "42873")
         ink = np.where(front, press, back) * sat(0.94 + 0.085 * grain + 0.14 * noise(250))
         seam = np.minimum(abs(z - 0.972), np.where(front, abs(a - 0.012), 1))
         seam = np.minimum(seam, abs(a - 0.152 - 0.28 * (z - 1.358)) + (z < 1.266))
         cuff = abs(a * 0.72 - z * 0.69 + 0.658)
         seam = np.minimum(seam, np.where(a > 0.21, cuff, 1))
-        shadow = 0.24 * g((z - 1.48) / 0.046) + 0.21 * g((a - 0.179) / 0.025) * g((z - 1.32) / 0.11)
+        shadow = 0.33 * g((z - 1.48) / 0.046) + 0.21 * g((a - 0.179) / 0.025) * g((z - 1.32) / 0.11)
         tint = [0.713, 0.267, 0.114]
     else:
         seam = np.minimum(abs(f + 0.047) * sat((0.19 - a) * 40) + sat((0.17 - a) * 50), abs(z - 0.145))
@@ -197,10 +227,27 @@ def canvas(shirt):
     thread = g((seam - 0.003) / 0.00073)
     groove = g(seam / 0.0014)
     dye += 0.19 * thread - 0.20 * groove + 0.06 * g((seam - 0.006) / 0.005) - shadow
+    if tailored:
+        # Cotton twill. Keep worn pigment in the valleys. Fine structure
+        # is mipmapped along with the normal and roughness maps.
+        ii, jj = np.ogrid[:N, :N]
+        twill = np.sin(1.7 * (ii + jj) + 0.08 * noise(118)).astype("f")
+        warp = np.sin(2.8 * jj + noise(48) * 0.63).astype("f")
+        nap = 0.028 * twill + 0.018 * warp
+        dye += nap + 0.035 * noise(178) + 0.021 * noise(31)
+        dye -= 0.08 * sat(0.56 + 0.35 * noise(49)) * g((z - (0.992 if shirt else 0.16)) / 0.06)
+        if shirt:
+            dye -= 0.16 * g((z - 1.45) / 0.055) * g(x / 0.088)
+            dye -= 0.18 * g((a - 0.198) / 0.034) * g((z - 1.303) / 0.061)
+        ink = ink * sat(0.87 + grain * 0.075 + nap * 1.8 + 0.036 * noise(137))
+        tint = [0.665, 0.235, 0.093] if shirt else [0.612, 0.212, 0.085]
     rgb = np.asarray(tint, dtype="f") * (1 + dye - ink * 0.89)[..., None]
     nm = source("fabric_n", 512)
     nm = (np.tile(nm, (4, 4, 1)) - 0.5) * [0.046, 0.046, 0.93] + 0.5
-    dy, dx = np.gradient(0.29 * thread - 0.55 * groove + dye * 0.6)
+    height = 0.29 * thread - 0.55 * groove + dye * 0.6
+    if tailored:
+        height += nap * 1.15
+    dy, dx = np.gradient(height)
     nm[:, :, 0] -= dx
     nm[:, :, 1] += dy
     maps("shirt" if shirt else "pants", rgb, nm, 0.765 + grain * 0.046 + dye * 0.15, 1 - 0.36 * shadow)
@@ -222,7 +269,88 @@ def eyes():
     write("eye", "color", rgb)
 
 
-if __name__ == "__main__":
+def fibers():
+    """Root-to-tip mask. Eight variations; last four for cropped hair and brows."""
+    random = np.random.default_rng(940427)
+    y, x = np.mgrid[0:1:1024j, -1:1:128j].astype("f")
+    tiles = []
+    for idx in range(8):
+        alpha = np.zeros_like(x)
+        albedo = np.zeros_like(x)
+        for _ in range([60, 56, 50, 42, 28, 22, 18, 12][idx]):
+            spread = random.normal(0, 0.34)
+            wave = random.uniform(-0.12, 0.12) * np.sin(y * random.uniform(3, 8))
+            center = spread * (0.80 + 0.15 * np.sin(3.14 * y)) + wave + random.uniform(-0.19, 0.19) * y
+            radius = random.uniform(0.017, 0.047) if idx < 4 else random.uniform(0.035, 0.072)
+            t = y / random.uniform(0.55, 0.993)
+            strand = sat(1.4 - np.abs(center - x) / (radius * (1 - 0.74 * sat(t) ** 4)))
+            strand *= sat((1 - t) * 18) * sat(y * 26) * sat((0.97 - abs(x)) * 8)
+            albedo = np.where(strand > alpha, random.uniform(0.61, 1.20), albedo)
+            alpha = np.maximum(strand, alpha)
+        color = np.where(alpha > 0.03, albedo, 0.79) * (0.56 + 0.59 * y)
+        tiles.append(np.stack((color * 0.148, color * 0.111, color * 0.085, sat(alpha * 1.75)), -1))
+    write("hair", "color", np.concatenate(tiles, axis=1))
+
+
+def trim(tailored=False):
+    # UVs on the placket and both folded collar points are alike. Two rows
+    # of lock stitches follow the long sides with a little dyed puckering.
+    h, w = 1024, 512
+    yy, xx = np.mgrid[0:1:1024j, 0:1:512j]
+    edge = np.minimum(xx, 1 - xx)
+    distance = np.minimum(edge, (1 - yy) * 1.8)
+    stitches = g((edge - 0.045) / 0.008) * sat(0.67 + np.sin(yy * 2 * np.pi * 52))
+    shade = 0.33 * np.exp(-distance * 42) + 0.21 * g((yy - 0.008) / 0.1)
+    grain = rng.standard_normal((h, w), dtype="f")
+    dye = (
+        1
+        - shade
+        + 0.21 * stitches
+        + 0.046 * grain
+        + 0.053 * noise(35, 1024)[:, :512]
+        - 0.095 * g((edge - 0.052) / 0.026)
+    )
+    if tailored:
+        # Two needles. Seam direction follows the folded outer edge.
+        x = xx * w
+        y = yy * h
+        stitches = (g((edge - 0.045) / 0.006) + 0.67 * g((edge - 0.064) / 0.005)) * sat(
+            0.59 + 1.3 * np.cos(2 * np.pi * y / 8)
+        )
+        nap = 0.034 * np.sin((x + y) * 1.57 + 0.15 * grain) + 0.014 * np.sin(2.42 * x)
+        dye += 0.32 * stitches + 0.028 * noise(127, 1024)[:, :512] + nap - 0.12 * g((edge - 0.056) / 0.024)
+        grain = grain + 1.5 * nap
+        shade = shade + 0.14 * g((edge - 0.045) / 0.011)
+    rgb = dye[..., None] * ([0.667, 0.231, 0.091] if tailored else [0.704, 0.242, 0.102])
+    dy, dx = np.gradient(stitches * 0.44 + grain * 0.028 - 0.42 * shade)
+    normal = np.stack((0.5 - dx, 0.5 + dy, np.ones_like(dye)), axis=-1)
+    maps("trim", rgb, normal, 0.788 + 0.035 * grain, 1 - shade * 0.95)
+
+
+def forearms():
+    # Sun-exposed skin, warm uneven pigmentation and fine pores on the
+    # original skin UVs. This affects the hands as well as the arms.
+    grain = noise(N)
+    tan = noise(46) * 0.035 + noise(230) * 0.021
+    pore = gaussian_filter(grain, 0.65)
+    marks = sat((noise(526) - 1.83) * 1.8) * 0.16
+    pigment = (1 + tan + grain * 0.021 + 0.036 * pore - marks)[..., None]
+    rgb = source("body_bc") * [1, 0.886, 0.809] * pigment
+    nm = source("body_n")
+    dy, dx = np.gradient(pore * 0.093 + marks * 0.52)
+    nm[:, :, 0] -= dx
+    nm[:, :, 1] += dy
+    maps("body", rgb, nm, source("body_rough")[:, :, 0] * 0.36 + 0.33 + 0.05 * pore)
+
+
+if __name__ == "__main__" and sys.argv[1:] == ["uniform"]:
+    OUT = OUT / "v6"
+    OUT.mkdir(exist_ok=True)
+    forearms()
+    canvas(True, True)
+    canvas(False, True)
+    trim(True)
+elif __name__ == "__main__":
     face()
     size = 1024
     maps(
@@ -234,3 +362,5 @@ if __name__ == "__main__":
     eyes()
     canvas(True)
     canvas(False)
+    fibers()
+    trim()

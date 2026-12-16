@@ -1,4 +1,4 @@
-"""Automated recorder for the EVERWORLD: PRISON demo.
+"""Automated recorder for the Prison demo.
 
 Records each demo segment inside a dedicated Xvfb display with ffmpeg,
 then assembles and exports a FilmCraft project through filmcraft-cli.
@@ -35,7 +35,22 @@ def _unescape(text: str) -> str:
     return text.replace('\\"', '"').replace("\\\\", "\\")
 
 
+def _lang_titles(path: Path) -> dict[str, str]:
+    """Base-language strings (`lang/en.lang` next to `src/`), for title keys."""
+    lang = Path(path).resolve().parents[2] / "lang" / "en.lang"
+    out: dict[str, str] = {}
+    if lang.is_file():
+        for line in lang.read_text(encoding="utf-8").splitlines():
+            key, sep, value = line.partition("=")
+            if sep and not line.lstrip().startswith(("#", "@")):
+                out[key.strip()] = value.strip()
+    return out
+
+
 def parse_scenes(path: Path) -> list[Scene]:
+    """Scenes from the `SCENES` table. Titles may be text keys (resolved
+    through `lang/en.lang`); `beats` and `playable` are optional (every
+    scene is playable unless it says otherwise)."""
     source = Path(path).read_text(encoding="utf-8")
     array = re.search(r"pub\s+const\s+SCENES\b.*?=\s*&\[(.*?)\];", source, flags=re.S)
     if not array:
@@ -46,22 +61,24 @@ def parse_scenes(path: Path) -> list[Scene]:
         raise ValueError(f"{path}: no SceneInfo entries found")
     if len(re.findall(r"\bSceneInfo\s*\{", body)) != len(blocks):
         raise ValueError(f"{path}: malformed SceneInfo entry")
+    strings = _lang_titles(path)
     scenes: list[Scene] = []
     for index, block in enumerate(blocks):
         time_m = re.search(rf"time:\s*{_STRING}", block)
         title_m = re.search(rf"title:\s*{_STRING}", block)
         beats_m = re.search(r"beats:\s*&\[(.*?)\]", block, flags=re.S)
         playable_m = re.search(r"playable:\s*(true|false)", block)
-        if not (time_m and title_m and beats_m and playable_m):
+        if not (time_m and title_m):
             raise ValueError(f"{path}: malformed SceneInfo entry #{index}")
-        beats = tuple(_unescape(b) for b in re.findall(_STRING, beats_m.group(1)))
+        title = _unescape(title_m.group(1))
+        beats = tuple(_unescape(b) for b in re.findall(_STRING, beats_m.group(1))) if beats_m else ()
         scenes.append(
             Scene(
                 index=index,
                 time=_unescape(time_m.group(1)),
-                title=_unescape(title_m.group(1)),
+                title=strings.get(title, title),
                 beats=beats,
-                playable=playable_m.group(1) == "true",
+                playable=playable_m is None or playable_m.group(1) == "true",
             )
         )
     return scenes
@@ -244,7 +261,7 @@ def build_plan(
         Recording(
             kind="title",
             scene_index=None,
-            label="EVERWORLD: PRISON",
+            label="Prison",
             path=Path("00-title.mp4"),
             raw_seconds=title_seconds + 0.5,
             final_seconds=title_seconds,
@@ -658,7 +675,7 @@ def assemble_with_filmcraft(
     output_dir = Path(output_dir)
     clips_dir = output_dir / "clips"
     output_dir.mkdir(parents=True, exist_ok=True)
-    project = output_dir / "everworld-prison-demo.fcproj"
+    project = output_dir / "prison-demo.fcproj"
     commands_path = output_dir / "commands.jsonl"
     project.unlink(missing_ok=True)
     Path(log_path).write_text("", encoding="utf-8")
@@ -670,11 +687,11 @@ def assemble_with_filmcraft(
     abs_paths = [str(clip.resolve()) for clip in clips]
 
     initial = [
-        {"id": "file.newProject", "params": {"name": "EVERWORLD: PRISON DEMO"}},
+        {"id": "file.newProject", "params": {"name": "PRISON DEMO"}},
         {
             "id": "file.newSequence",
             "params": {
-                "name": "EVERWORLD: PRISON DEMO",
+                "name": "PRISON DEMO",
                 "width": width,
                 "height": height,
                 "fps": fps,
@@ -711,7 +728,7 @@ def assemble_with_filmcraft(
     }
 
     follow_up = build_filmcraft_commands(
-        "EVERWORLD: PRISON DEMO", recordings, imported, width, height, fps
+        "PRISON DEMO", recordings, imported, width, height, fps
     )
     placement = [c for c in follow_up if c["id"] != "clip.speedDuration"]
     _invoke_filmcraft(
@@ -736,7 +753,7 @@ def assemble_with_filmcraft(
     speed_commands = [
         c
         for c in build_filmcraft_commands(
-            "EVERWORLD: PRISON DEMO", recordings, clip_ids, width, height, fps
+            "PRISON DEMO", recordings, clip_ids, width, height, fps
         )
         if c["id"] == "clip.speedDuration"
     ]
@@ -1050,7 +1067,7 @@ def _audio_monitor() -> str | None:
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Record the EVERWORLD: PRISON demo and assemble it with FilmCraft."
+        description="Record the Prison demo and assemble it with FilmCraft."
     )
     parser.add_argument("--target-seconds", type=float, default=300.0)
     parser.add_argument("--output-dir", type=Path, default=Path("demo"))
@@ -1146,7 +1163,7 @@ def main(argv: list[str] | None = None) -> int:
             fps,
             log_path,
         )
-        output = output_dir / "everworld-prison-demo.mp4"
+        output = output_dir / "prison-demo.mp4"
         print(
             f"[export] rendering H.264 {width}x{height} {fps}fps {args.bitrate_kbps}kbps…",
             flush=True,

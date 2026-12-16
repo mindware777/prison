@@ -187,7 +187,7 @@ impl ExternalMind for Scripted {
         }
         self.sent = true;
         // One fine, one against the rules (a guard can't start a fight).
-        Some(vec![Intent::Say("좋은 아침이군, 신참.".into()), Intent::Attack(AgentId::default_for_tests())])
+        Some(vec![Intent::Say("Morning, fresh meat.".into()), Intent::Attack(AgentId::default_for_tests())])
     }
 }
 
@@ -202,7 +202,7 @@ fn external_mind_is_validated() {
     let rejected = s.stats.rejected;
     run(&mut s, 1.0, 0.05);
     assert!(posted.load(std::sync::atomic::Ordering::Relaxed) >= 1);
-    assert!(s.take_barks().iter().any(|b| b.speaker == g && b.text == "좋은 아침이군, 신참."));
+    assert!(s.take_barks().iter().any(|b| b.speaker == g && b.text == "Morning, fresh meat."));
     assert_eq!(s.stats.rejected, rejected + 1);
 }
 

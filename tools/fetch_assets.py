@@ -71,6 +71,8 @@ PH_MODELS_4K = [
 ]
 
 PH_MODELS_2K = [
+    "food_apple_01",  # mess trays (tools/blender/props.py)
+    "hamburger_buns",
     "exterior_aircon_unit",
     "metal_trash_can",
     "utility_box_01",

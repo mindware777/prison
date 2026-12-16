@@ -1,4 +1,4 @@
-//! EVERWORLD: PRISON — 10-minute vertical slice on the ATLAS engine.
+//! Prison — 10-minute vertical slice on the ATLAS engine.
 //!
 //! The demo is a sequence of seven scenes. Played in order, the player's
 //! choices carry from scene to scene (`story`); each scene can also be
@@ -19,19 +19,26 @@
 //! Text comes from `lang/en.lang` (built in); other languages are packs
 //! downloaded from the options screen.
 
+mod arch;
 mod areas;
 mod assets;
 mod character;
+mod compound;
 mod font;
 mod geo;
 mod hud;
 mod level;
+mod look;
 mod options;
+mod plan;
+mod props;
 mod scenes;
 mod sfx;
 mod sim;
 mod sim_overlay;
 mod story;
+#[cfg(feature = "video")]
+mod video;
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -40,12 +47,15 @@ use std::process::ExitCode;
 
 use atlas::i18n::{tr, trf};
 use atlas::render::Color;
+use atlas::dev::DevUi;
 use atlas::{AppDesc, Engine, Game, Key, info};
 
 use assets::Assets;
 use character::{Library, Rig, Skeleton};
 use hud::{ACCENT, DIM, Fonts, Ui};
 use options::{Menu, Options};
+use look::{Look, Wardrobe};
+use scenes::creator::{Creator, Event as CreatorEvent};
 use scenes::wakeup::{RIG_GUARD, RIG_INMATE, RIG_PLAYER, WakeUp, World};
 use scenes::{PlayScene, SCENES};
 use sim::Sim;
@@ -59,6 +69,8 @@ enum Active {
     WakeUp(Box<WakeUp>),
     Play(Box<PlayScene>),
     End(f32),
+    /// Character screen (hair color, skin tone).
+    Creator(Box<Creator>),
 }
 
 /// Menus drawn over the title or a scene (which is frozen meanwhile).
@@ -80,8 +92,19 @@ struct Prison {
     sim: Sim,
     sim_overlay: bool,
     story: Story,
+    /// The player's hair color and skin tone, and where they are kept.
+    look: Look,
+    look_path: Option<PathBuf>,
+    /// Material variants for the look (`None`: the fallback player model).
+    wardrobe: Option<Wardrobe>,
+    /// Game-clock speed (developer panel; PRISON_TIMESCALE sets the start
+    /// value — slow software GPUs hit the engine's 0.1 s step clamp and
+    /// fall behind real time).
+    timescale: f32,
     /// Bake mode: the pack is written, quit on the first frame.
     baked: bool,
+    #[cfg(feature = "video")]
+    recorder: Option<video::Recorder>,
 }
 
 /// The whole prison at a scene's start time (day 1).
@@ -147,9 +170,28 @@ fn env_flag(name: &str) -> bool {
     std::env::var(name).is_ok()
 }
 
+/// Video mode is on (`video` feature and `PRISON_VIDEO`).
+pub fn video_on() -> bool {
+    #[cfg(feature = "video")]
+    {
+        video::config().is_some()
+    }
+    #[cfg(not(feature = "video"))]
+    {
+        false
+    }
+}
+
+/// The scenes play themselves (`PRISON_AUTO`, or video mode).
+pub fn autoplay() -> bool {
+    env_flag("PRISON_AUTO") || video_on()
+}
+
 const MAIN_START: usize = 0;
-const MAIN_OPTIONS: usize = 1;
-const MAIN_QUIT: usize = 2;
+const MAIN_CHARACTER: usize = 1;
+const MAIN_OPTIONS: usize = 2;
+const MAIN_QUIT: usize = 3;
+const MAIN_ITEMS: usize = 4;
 const PAUSE_RESUME: usize = 0;
 const PAUSE_OPTIONS: usize = 1;
 const PAUSE_TITLE: usize = 2;
@@ -163,17 +205,29 @@ impl Game for Prison {
             medium: load_font(e, &assets, "NotoSansKR-Medium.ttf")?,
             bold: load_font(e, &assets, "NotoSansKR-Bold.ttf")?,
         };
+        let e_data_dir = e.data_dir();
         let r = e.renderer();
         let lib = Library::load(r, &assets)?;
         let mut rigs = Vec::new();
         rigs.push(character::player_rig(r, &assets, &lib)?);
-        let inmate = character::load_inmate(r, &assets, [0.9, 0.42, 0.12], "inmate")?;
+        let wardrobe = Wardrobe::new(r, &assets, &rigs[RIG_PLAYER].model);
+        let look_path = e_data_dir.as_ref().map(|d| d.join("look.cfg"));
+        let look = look_path.as_deref().map(Look::load).unwrap_or_default();
+        if let Some(w) = &wardrobe {
+            w.apply(&mut rigs[RIG_PLAYER].model, look);
+        }
+        let (inmate, inmate_lod) = character::load_inmate_lod(r, &assets, [0.9, 0.42, 0.12], "inmate")?;
         rigs.push(Rig::new(inmate, &lib, Skeleton::Biped, 1.72));
-        let guard = character::load_guard(r, &assets)?;
+        rigs[RIG_INMATE].lod = inmate_lod;
+        let (guard, guard_lod) = character::load_guard_lod(r, &assets)?;
         rigs.push(Rig::new(guard, &lib, Skeleton::Mixamo, 1.83));
+        rigs[RIG_GUARD].lod = guard_lod;
         const _: () = assert!(RIG_PLAYER == 0 && RIG_INMATE == 1 && RIG_GUARD == 2);
-        let level = level::build(r, &mut assets);
-        let areas = areas::build(r);
+        let kit = arch::Kit::load(r, &assets);
+        let compound = compound::load(r, &mut assets, &kit);
+        let props = props::Props::load(r, &assets, &kit);
+        let level = level::build(r, &mut assets, &kit, compound, &props);
+        let areas = areas::build(r, &kit, &props);
         let sfx = sfx::Sfx::load(&assets);
         let world = World::new(level, areas, rigs, lib, sfx, r);
         let start = std::env::var("PRISON_SCENE").ok().and_then(|s| s.parse::<usize>().ok());
@@ -182,16 +236,29 @@ impl Game for Prison {
             fonts,
             index: 0,
             active: Active::Title(0.0),
-            overlay: Some(Overlay::Main(Menu::new(3))),
+            overlay: Some(Overlay::Main(Menu::new(MAIN_ITEMS))),
             hud: true,
             sim: sim_at(0),
             sim_overlay: env_flag("PRISON_SIM"),
+            timescale: std::env::var("PRISON_TIMESCALE").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0),
             story: Story::default(),
+            look,
+            look_path,
+            wardrobe,
             baked: false,
+            #[cfg(feature = "video")]
+            recorder: None,
         };
         if let Data::Bake(out) = data() {
             finish_bake(&assets, out)?;
             game.baked = true;
+            return Ok(game);
+        }
+        #[cfg(feature = "video")]
+        if let Some(c) = video::config() {
+            game.recorder = Some(video::Recorder::start(e, c));
+            game.hud = c.hud;
+            game.go(e, c.first.min(SCENES.len() - 1));
             return Ok(game);
         }
         if let Some(i) = start {
@@ -205,9 +272,7 @@ impl Game for Prison {
             e.quit();
             return;
         }
-        // Debug: PRISON_TIMESCALE speeds the clock up (slow software GPUs
-        // hit the engine's 0.1 s step clamp and fall behind real time).
-        let dt = dt * std::env::var("PRISON_TIMESCALE").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0);
+        let dt = dt * self.timescale;
         if self.overlay.is_some() {
             self.update_overlay(e);
         } else {
@@ -236,6 +301,13 @@ impl Game for Prison {
                 *t += dt;
                 title_backdrop(e, &self.world);
             }
+            Active::Creator(c) => {
+                let event = c.update(e, &self.world, dt, frozen);
+                self.creator_event(e, event);
+                if let Active::Creator(c) = &mut self.active {
+                    c.draw(e, &self.world);
+                }
+            }
         }
         // Debug: PRISON_CHAIN plays the scenes back to back (with
         // PRISON_AUTO, the whole demo by itself).
@@ -244,8 +316,15 @@ impl Game for Prison {
             Active::Play(s) => s.done().then(|| s.done_for()),
             _ => None,
         };
-        if !frozen && env_flag("PRISON_CHAIN") && finished.is_some_and(|t| t > 3.0) {
-            self.go(e, self.index + 1);
+        if !frozen && (env_flag("PRISON_CHAIN") || video_on()) && finished.is_some_and(|t| t > 3.0) {
+            #[cfg(feature = "video")]
+            let next = match video::config() {
+                Some(c) if self.index >= c.last => SCENES.len(),
+                _ => self.index + 1,
+            };
+            #[cfg(not(feature = "video"))]
+            let next = self.index + 1;
+            self.go(e, next);
         }
         // The population follows the player (the scene syncs its body).
         if !frozen
@@ -256,6 +335,56 @@ impl Game for Prison {
             self.sim.tick(dt as f64, focus);
         }
         self.draw_ui(e);
+        #[cfg(feature = "video")]
+        if let Some(rec) = &mut self.recorder {
+            let shot = match self.active {
+                Active::WakeUp(_) | Active::Play(_) => video::Shot::Scene(self.index),
+                Active::End(_) => video::Shot::End,
+                _ => video::Shot::None,
+            };
+            rec.frame(e, shot);
+            // The end card for a few seconds, then done.
+            if rec.end_seconds() > 5.0 {
+                e.quit();
+            }
+        }
+    }
+
+    /// Rows in the engine's developer panel (F12 twice). The panel's font
+    /// is ASCII, so nothing here goes through the language packs.
+    fn dev(&mut self, e: &mut Engine, ui: &mut DevUi<'_>) {
+        ui.section("prison");
+        let mut scene = self.index;
+        let names: Vec<String> = (1..=SCENES.len()).map(|i| format!("{i} / {}", SCENES.len())).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        if ui.choice("scene", &mut scene, &names) {
+            self.overlay = None;
+            self.go(e, scene);
+        }
+        if ui.button("restart scene") {
+            self.overlay = None;
+            self.go(e, self.index);
+        }
+        ui.slider("time scale", &mut self.timescale, 0.25, 8.0, 0.25);
+        ui.toggle("hud (F1)", &mut self.hud);
+        ui.toggle("sim map (F3)", &mut self.sim_overlay);
+        if let Some(p) = self.sim.agent(self.sim.player()) {
+            ui.text("player", format!("{:.1} {:.1} {:.1}  {:?}", p.pos.x, p.pos.y, p.pos.z, p.loc.place()));
+        }
+
+        ui.section("story");
+        let st = &mut self.story;
+        let mut trust = st.trust as f32;
+        if ui.slider("trust", &mut trust, -2.0, 3.0, 1.0) {
+            st.trust = trust as i32;
+        }
+        ui.slider("suspicion", &mut st.suspicion, 0.0, 1.0, 0.05);
+        ui.toggle("knows service door", &mut st.knows_service_door);
+        ui.text("mess talk", format!("{:?}", st.mess_talk));
+        ui.text("fight", format!("{:?}", st.fight));
+        ui.text("package", format!("{:?}", st.package));
+        ui.text("stop", format!("{:?}", st.stop));
+        ui.text("studied / in", format!("{} / {:?}", st.studied, st.in_on_it));
     }
 }
 
@@ -274,6 +403,7 @@ fn title_backdrop(e: &mut Engine, w: &World) {
     r.set_environment(env);
     r.draw_batch(&w.level.batch);
     r.draw_batch(&w.level.yard);
+    r.draw_batch(&w.level.compound);
     for l in &w.level.lights {
         r.add_light(*l);
     }
@@ -282,6 +412,9 @@ fn title_backdrop(e: &mut Engine, w: &World) {
 impl Prison {
     /// Keys while playing (no menu open).
     fn update_keys(&mut self, e: &mut Engine) {
+        if matches!(self.active, Active::Creator(_)) {
+            return;
+        }
         let input = e.input();
         if input.was_pressed(Key::Escape) {
             match self.active {
@@ -326,6 +459,7 @@ impl Prison {
                 }
                 match m.update(e) {
                     Some(MAIN_START) => self.go(e, 0),
+                    Some(MAIN_CHARACTER) => self.open_creator(e),
                     Some(MAIN_OPTIONS) => self.overlay = Some(Overlay::Options(Box::new(Options::new(e)), false)),
                     Some(MAIN_QUIT) => e.quit(),
                     _ => {}
@@ -347,8 +481,8 @@ impl Prison {
             Overlay::Options(o, from_pause) => {
                 if o.update(e) {
                     let from_pause = *from_pause;
-                    let mut m = Menu::new(if from_pause { 4 } else { 3 });
-                    m.sel = 1;
+                    let mut m = Menu::new(if from_pause { 4 } else { MAIN_ITEMS });
+                    m.sel = if from_pause { PAUSE_OPTIONS } else { MAIN_OPTIONS };
                     self.overlay = Some(if from_pause { Overlay::Pause(m) } else { Overlay::Main(m) });
                 }
             }
@@ -359,7 +493,51 @@ impl Prison {
         match std::mem::replace(&mut self.active, Active::End(0.0)) {
             Active::WakeUp(s) => s.dispose(e.renderer()),
             Active::Play(s) => s.dispose(e.renderer()),
+            Active::Creator(c) => c.dispose(e.renderer()),
             other => self.active = other,
+        }
+    }
+
+    fn open_creator(&mut self, e: &mut Engine) {
+        if self.wardrobe.is_none() {
+            atlas::warn!("character screen: the player model has no look variants");
+            return;
+        }
+        self.drop_scene(e);
+        match Creator::new(&self.world, e.renderer(), self.look) {
+            Ok(c) => {
+                self.overlay = None;
+                self.active = Active::Creator(Box::new(c));
+            }
+            Err(err) => atlas::error!("character screen: {err}"),
+        }
+    }
+
+    fn creator_event(&mut self, e: &mut Engine, event: CreatorEvent) {
+        let (Some(w), Active::Creator(c)) = (&self.wardrobe, &mut self.active) else { return };
+        let show = match event {
+            CreatorEvent::None => return,
+            CreatorEvent::Preview(look) => look,
+            CreatorEvent::Save(look) => {
+                self.look = look;
+                if let Some(path) = &self.look_path
+                    && let Err(err) = look.save(path)
+                {
+                    atlas::warn!("{}: {err}", path.display());
+                }
+                info!("look saved: {look:?}");
+                return;
+            }
+            CreatorEvent::Back => {
+                w.apply(&mut self.world.rigs[RIG_PLAYER].model, self.look);
+                self.back_to_title(e);
+                self.overlay = Some(Overlay::Main(Menu { sel: MAIN_CHARACTER, ..Menu::new(MAIN_ITEMS) }));
+                return;
+            }
+        };
+        w.apply(&mut self.world.rigs[RIG_PLAYER].model, show);
+        if let Err(err) = c.refit(&self.world, e.renderer()) {
+            atlas::error!("character screen: {err}");
         }
     }
 
@@ -367,7 +545,7 @@ impl Prison {
         e.audio().stop_all(0.4);
         self.drop_scene(e);
         self.active = Active::Title(0.0);
-        self.overlay = Some(Overlay::Main(Menu::new(3)));
+        self.overlay = Some(Overlay::Main(Menu::new(MAIN_ITEMS)));
     }
 
     fn go(&mut self, e: &mut Engine, index: usize) {
@@ -410,12 +588,13 @@ impl Prison {
         let count = SCENES.len();
         match &mut self.active {
             Active::Title(_) if matches!(self.overlay, Some(Overlay::Options(..))) => {}
+            Active::Creator(c) => c.draw_ui(&mut u),
             Active::Title(t) => {
                 let a = |from: f32| ((*t - from) / 1.2).clamp(0.0, 1.0);
                 u.fade(0.55);
                 let w = (a(0.2) * 255.0) as u8;
                 u.centered(f.medium, 200.0, 26.0, ACCENT.with_alpha(w), tr("title.header"));
-                u.centered(f.bold, 250.0, 96.0, Color::WHITE.with_alpha((a(0.6) * 255.0) as u8), "EVERWORLD: PRISON");
+                u.centered(f.bold, 250.0, 96.0, Color::WHITE.with_alpha((a(0.6) * 255.0) as u8), "PRISON");
                 u.centered(f.bold, 380.0, 40.0, DIM.with_alpha((a(1.4) * 255.0) as u8), tr("title.block"));
                 u.centered(f.medium, 440.0, 34.0, Color::WHITE.with_alpha((a(2.2) * 255.0) as u8), tr("title.tagline"));
                 u.centered(f.regular, 1000.0, 20.0, DIM.with_alpha((a(3.0) * 200.0) as u8), tr("title.keys"));
@@ -451,7 +630,7 @@ impl Prison {
         }
         match &self.overlay {
             Some(Overlay::Main(m)) => {
-                let items = [(tr("menu.start").to_owned(), String::new()), (tr("menu.options").to_owned(), String::new()), (tr("menu.quit").to_owned(), String::new())];
+                let items = ["menu.start", "menu.character", "menu.options", "menu.quit"].map(|k| (tr(k).to_owned(), String::new()));
                 u.menu("", &items, m.sel, 520.0, 1.0);
             }
             Some(Overlay::Pause(m)) => {
@@ -540,6 +719,9 @@ fn main() -> ExitCode {
         Data::Pack(_) => atlas::core::paths::user_config_dir(APP_ID).map_or_else(|| PathBuf::from("settings.cfg"), |d| d.join("settings.cfg")),
         _ => PathBuf::from("settings.cfg"),
     };
+    // Video mode records with its own (low-quality) settings.
+    #[cfg(feature = "video")]
+    let settings = video::config().map_or(settings, video::settings_file);
     let _ = DATA.set(data);
-    atlas::run::<Prison>(&AppDesc { title: "EVERWORLD: PRISON", id: APP_ID, settings_path: &settings, base_language: Some(include_str!("../lang/en.lang")) })
+    atlas::run::<Prison>(&AppDesc { title: "Prison", id: APP_ID, settings_path: &settings, base_language: Some(include_str!("../lang/en.lang")), dev_tools: !matches!(self::data(), Data::Pack(_)) })
 }

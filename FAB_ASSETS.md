@@ -1,278 +1,256 @@
-# Fab 에셋 라이브러리
+# Fab asset library
 
-기존 CC0 라이브러리(Poly Haven / ambientCG / KinemIQ / Kenney / VitruvianGodot)에
-없는 **감옥 전용 프롭·구조물·캐릭터**를 Fab에서 보강한다. 에셋은
-`assets/fab/<key>/`에 내려받고, Git에는 커밋하지 않는다(`assets/`는 `.gitignore`).
+Fab fills in the **prison-specific props, structures and characters** the existing CC0 library (Poly Haven /
+ambientCG / KinemIQ / Kenney / VitruvianGodot) lacks. Assets are downloaded to `assets/fab/<key>/` and never committed
+to Git (`assets/` is in `.gitignore`).
 
-- 자동 다운로드: `python3 tools/fetch_fab.py`
-- ATLAS용 PNG 변환까지: `python3 tools/fetch_fab.py --png`
-- 목록 확인: `python3 tools/fetch_fab.py --list`
-- 카테고리만 받기: `python3 tools/fetch_fab.py --only cell,laundry`
-- 메타데이터: 각 에셋 폴더의 `_fab.json` (제목·판매자·라이선스·원본 URL·포맷·크기)
-- Unity 패키지(`.unitypackage`)는 자동으로 풀어서 FBX·텍스처를 꺼낸다
-- ATLAS 적합성 점검: `python3 tools/fab_report.py --problems`
-  (비PNG 텍스처, Draco/meshopt, 스킨, 모프타깃, sparse accessor를 표시)
-- 기존에 받은 GLB만 변환: `python3 tools/glb_png.py --in-place assets/fab/<key>`
-- FBX→GLB: `python3 tools/fbx_to_glb.py` (바이너리 FBX, Blender). ASCII FBX는
-  Assimp로 `glb2` 내보내기 후 `tools/gltf_bake_meshes.py` → `tools/gltf_scale.py`
-  → Blender 순서로 처리한다(Free Nomad 예시는 [docs/character-pipeline.md](docs/character-pipeline.md))
-- GLB 후처리 도구: `tools/gltf_bake_meshes.py`(메시 노드 변환 베이크),
-  `tools/gltf_scale.py`(균일 스케일), `tools/gltf_detach_skinned.py`(스킨드 메시를 씬 루트로)
+- Automatic download: `python3 tools/fetch_fab.py`
+- Including PNG conversion for ATLAS: `python3 tools/fetch_fab.py --png`
+- Show the list: `python3 tools/fetch_fab.py --list`
+- Some categories only: `python3 tools/fetch_fab.py --only cell,laundry`
+- Metadata: `_fab.json` in each asset folder (title, seller, license, source URL, format, size)
+- Unity packages (`.unitypackage`) are unpacked automatically to get the FBX and textures out
+- ATLAS fitness check: `python3 tools/fab_report.py --problems`
+  (flags non-PNG textures, Draco/meshopt, skins, morph targets, sparse accessors)
+- Convert GLBs already downloaded: `python3 tools/glb_png.py --in-place assets/fab/<key>`
+- FBX → GLB: `python3 tools/fbx_to_glb.py` (binary FBX, Blender). ASCII FBX goes through an Assimp `glb2` export,
+  then `tools/gltf_bake_meshes.py` → `tools/gltf_scale.py` → Blender (the Free Nomad example is in
+  [docs/character-pipeline.md](docs/character-pipeline.md))
+- GLB post-processing tools: `tools/gltf_bake_meshes.py` (bakes mesh node transforms),
+  `tools/gltf_scale.py` (uniform scale), `tools/gltf_detach_skinned.py` (moves skinned meshes to the scene root)
 
-> Fab의 공개 `download-info` API는 무료 리스팅에 한해 로그인 없이 짧은 수명의
-> 서명 URL을 발급한다. 스크립트는 이 URL을 매번 새로 받아 내려받는다.
-> 유료 에셋이나 계정 전용 에셋은 대상이 아니다.
+> Fab's public `download-info` API issues short-lived signed URLs without a login, for free listings only. The script
+> fetches a fresh URL every time. Paid and account-only assets aren't covered.
 
-## 라이선스 등급
+## License grades
 
-| 등급 | 라이선스 | 게임 내 상업 사용 | 원본 재배포 | Git 커밋 | 표기 |
+| Grade | License | Commercial use in game | Redistributing originals | Git commit | Credit |
 |---|---|---|---|---|---|
-| A | **CC0** | 가능 | 가능 | 가능 | 불필요 |
-| A | **CC BY 4.0** | 가능 | 가능 | 가능 | 저자·출처·라이선스 표기 |
-| B | **Fab Standard License** (Personal/Professional) | 가능 | **금지** | **금지** | 권장(의무 아님) |
-| B | **Megascans** (Fab Standard) | 가능 | **금지** | **금지** | 권장 |
-| C | NoAI 등 추가 제한 | 개별 확인 | 개별 확인 | 개별 확인 | 개별 확인 |
+| A | **CC0** | Yes | Yes | Yes | Not needed |
+| A | **CC BY 4.0** | Yes | Yes | Yes | Author, source, license |
+| B | **Fab Standard License** (Personal/Professional) | Yes | **No** | **No** | Recommended (not required) |
+| B | **Megascans** (Fab Standard) | Yes | **No** | **No** | Recommended |
+| C | Extra restrictions such as NoAI | Check each | Check each | Check each | Check each |
 
-Fab EULA 기준으로 **Personal과 Professional 티어는 동일한 권리**를 준다.
-상업적 사용과 프로젝트 내 배포는 허용되지만, 에셋 원본을 단독으로 재판매·재배포하는
-것은 금지된다. 따라서 B등급은 게임 빌드에 넣는 것은 OK, `assets/fab/`를 공개
-저장소나 에셋 팩으로 공유하는 것은 NG다.
+Under the Fab EULA the **Personal and Professional tiers grant the same rights**. Commercial use and distribution
+inside a project are allowed; reselling or redistributing the asset on its own is not. So grade B is fine inside game
+builds, but sharing `assets/fab/` in a public repository or an asset pack is not.
 
-CC BY 에셋의 표기는 [THIRD_PARTY_ASSETS.md](THIRD_PARTY_ASSETS.md)에 기록한다.
+Credits for CC BY assets are recorded in [THIRD_PARTY_ASSETS.md](THIRD_PARTY_ASSETS.md).
 
-## 카테고리
+## Categories
 
-### 1. 감방 (cell)
+### 1. Cell
 
-| 에셋 | 판매자 | 라이선스 | 포맷 | 크기 | 상태 | 용도 |
+| Asset | Seller | License | Format | Size | Status | Use |
 |---|---|---|---|---|---|---|
-| **Free Prison Cell Sampler** | AssetsFactory | B (Fab Standard) | GLB | 38.4 MB | 자동 다운로드 | 15종 실사 프롭: 벙크, 변기+세면대, 철문, 매트리스, 거울, 선반, 의자. 실제 미터 스케일, 2K PBR |
-| **PSX Prison Kit Free – Cell Block Sampler** | heyheythere | A (CC BY 4.0, AI 보조) | GLB | 0.2 MB | 자동 다운로드 | PS1 스타일 15종: 벽, 창살 출입구, 슬라이딩 문, 2층 벙크, 책상, 변기, 수감복, 식탁. 구조/상호작용 테스트용 |
-| **Abandoned Prison — Horror Props Bundle** | SAMOOSAA | A (CC BY 4.0) | GLB | 19.3 MB | 자동 다운로드 | 24종 모듈 프롭: 창살문, 벙크, 망루, 경비 책상, 식탁, 서치라이트, 울타리. 전체 3,314 tris |
-| Urban Prison Door / Gate (Megascans) | Quixel | B (Fab Standard) | glTF | 수십 MB | 선택 | 사실적 창살문/게이트. 필요할 때 개별 다운로드 |
+| **Free Prison Cell Sampler** | AssetsFactory | B (Fab Standard) | GLB | 38.4 MB | Auto download | 15 realistic props: bunk, toilet + basin, steel door, mattress, mirror, shelf, chair. Real meter scale, 2K PBR |
+| **PSX Prison Kit Free – Cell Block Sampler** | heyheythere | A (CC BY 4.0, AI-assisted) | GLB | 0.2 MB | Auto download | 15 PS1-style pieces: walls, barred entrance, sliding door, double bunk, desk, toilet, uniform, table. For structure and interaction tests |
+| **Abandoned Prison — Horror Props Bundle** | SAMOOSAA | A (CC BY 4.0) | GLB | 19.3 MB | Auto download | 24 modular props: barred doors, bunks, watchtower, guard desk, tables, searchlight, fences. 3,314 tris in all |
+| Urban Prison Door / Gate (Megascans) | Quixel | B (Fab Standard) | glTF | Tens of MB | Optional | Realistic barred doors / gates. Download individually when needed |
 
-- 사용자가 처음 지목한 **Low Poly Prison Free – Cell Block Kit Sampler**(`7ca6edeb…`)는
-  현재 Fab에서 404다. 같은 컨셉의 후속 리스팅이 **PSX Prison Kit Free – Cell Block
-  Sampler**(`2f67f093…`)이며, 15종 구성과 GLB/FBX/OBJ, Godot 애드온이 포함된다.
-- Free Prison Cell Sampler는 "Prison & Police Station Kit"(219종, 유료)의 무료 샘플이다.
-  감방 버티컬 슬라이스의 첫 임포트 대상으로 가장 적합하다.
+- The **Low Poly Prison Free – Cell Block Kit Sampler** (`7ca6edeb…`) first picked is now a 404 on Fab. Its successor
+  with the same concept is **PSX Prison Kit Free – Cell Block Sampler** (`2f67f093…`): 15 pieces, GLB/FBX/OBJ and a
+  Godot add-on.
+- Free Prison Cell Sampler is the free sample of "Prison & Police Station Kit" (219 pieces, paid). It's the best first
+  import for the cell vertical slice.
 
-### 2. 복도 / 블록 (corridor)
+### 2. Corridor / block
 
-| 에셋 | 판매자 | 라이선스 | 포맷 | 크기 | 상태 | 용도 |
+| Asset | Seller | License | Format | Size | Status | Use |
 |---|---|---|---|---|---|---|
-| PSX Cell Block Sampler | heyheythere | A (CC BY 4.0) | GLB | 0.2 MB | 자동 다운로드 | 블록 벽, 창살 출입구, 슬라이딩 문, 계단/난간의 기초 |
-| Abandoned Prison Props | SAMOOSAA | A (CC BY 4.0) | GLB | 19.3 MB | 자동 다운로드 | 복도에 놓을 문·벙크·책상·울타리 |
-| Modular Prison (유료) | 다수 | 유료 | UE/FBX | - | 제외 | 80+ 모듈, 식당·샤워·전화 부스·계단. 예산 확보 시 검토 |
-| 기존 Poly Haven / ambientCG | - | A (CC0) | glTF/JPG | - | 보유 | `modular_factory_facade`, `concrete_block_wall`, `metal_grate_rusty` 등 |
+| PSX Cell Block Sampler | heyheythere | A (CC BY 4.0) | GLB | 0.2 MB | Auto download | Basis for block walls, barred entrances, sliding doors, stairs / railings |
+| Abandoned Prison Props | SAMOOSAA | A (CC BY 4.0) | GLB | 19.3 MB | Auto download | Doors, bunks, desks, fences for the corridor |
+| Modular Prison (paid) | Various | Paid | UE/FBX | - | Excluded | 80+ modules: mess hall, showers, phone booths, stairs. Consider when there's budget |
+| Existing Poly Haven / ambientCG | - | A (CC0) | glTF/JPG | - | Have | `modular_factory_facade`, `concrete_block_wall`, `metal_grate_rusty` and so on |
 
-- 무료 전용 복도 킷은 없다. **PSX 블록 샘플러 + 기존 CC0 벽/바닥 + Kenney 블록아웃**으로
-  복도를 구성하는 것이 현실적이다.
-- 전체 PSX Prison Kit(141종, 유료)에는 2층 블록, 메스홀, 통제실, 의무실, 사형수 독방,
-  운동장·경비탑이 포함된다. 무료 라이브러리에는 들어오지 않는다.
+- There's no free corridor kit. Building corridors from **the PSX block sampler + existing CC0 walls/floors + Kenney
+  blockout** is the realistic route.
+- The full PSX Prison Kit (141 pieces, paid) has a two-tier block, mess hall, control room, infirmary, death-row cells,
+  yard and guard towers. It isn't in the free library.
 
-### 3. 식당 (cafeteria)
+### 3. Cafeteria
 
-| 에셋 | 판매자 | 라이선스 | 포맷 | 크기 | 상태 | 용도 |
+| Asset | Seller | License | Format | Size | Status | Use |
 |---|---|---|---|---|---|---|
-| **Metal Food Tray** | Kami Rapacz | A (CC BY 4.0) | GLB (converted) | 34.1 MB | 자동 다운로드 | 스테인리스 배식 트레이. PBR, 사용감/찌든 때 표현 |
-| PSX Cell Block Sampler | heyheythere | A (CC BY 4.0) | GLB | 0.2 MB | 자동 다운로드 | 식탁·스툴·트레이 포함 |
-| Abandoned Prison Props | SAMOOSAA | A (CC BY 4.0) | GLB | 19.3 MB | 자동 다운로드 | 메스 테이블 |
-| 기존 Poly Haven | - | A (CC0) | glTF | - | 보유 | `SchoolDesk_01`, `SchoolChair_01`, `metal_office_desk` |
-| 기존 Kenney | - | A (CC0) | GLB | - | 보유 | 테이블/의자 블록아웃 |
+| **Metal Food Tray** | Kami Rapacz | A (CC BY 4.0) | GLB (converted) | 34.1 MB | Auto download | Stainless serving tray. PBR with wear and grime |
+| PSX Cell Block Sampler | heyheythere | A (CC BY 4.0) | GLB | 0.2 MB | Auto download | Includes tables, stools, trays |
+| Abandoned Prison Props | SAMOOSAA | A (CC BY 4.0) | GLB | 19.3 MB | Auto download | Mess tables |
+| Existing Poly Haven | - | A (CC0) | glTF | - | Have | `SchoolDesk_01`, `SchoolChair_01`, `metal_office_desk` |
+| Existing Kenney | - | A (CC0) | GLB | - | Have | Table / chair blockout |
 
-- 무료 감옥 식당 전용 룸 킷은 없다. **식탁·트레이·스툴 + 산업용 주방 프롭**으로
-  구성하고, 벽/천장은 CC0 콘크리트 머티리얼로 채운다.
+- There's no free prison-cafeteria room kit. Build it from **tables, trays, stools + industrial kitchen props** and
+  fill walls and ceilings with CC0 concrete materials.
 
-### 4. 세탁실 (laundry)
+### 4. Laundry
 
-| 에셋 | 판매자 | 라이선스 | 포맷 | 크기 | 상태 | 용도 |
+| Asset | Seller | License | Format | Size | Status | Use |
 |---|---|---|---|---|---|---|
-| **Laundry** | Elbolillo | A (CC BY 4.0) | GLB (converted) | 8.0 MB | 자동 다운로드 | 레트로 세탁실 장면 |
-| **Washing Machine** | Gerardo Justel | A (CC BY 4.0) | GLB (converted) | 58.7 MB | 자동 다운로드 | 4K 텍스처 세탁기 |
-| **Wash Basin** | plaggy | A (CC BY 4.0)* | GLB (converted) | 28.9 MB | 자동 다운로드 | 플라스틱 세면대, 4K PBR |
-| PSX Cell Block Sampler | heyheythere | A (CC BY 4.0) | GLB | 0.2 MB | 자동 다운로드 | 개어 놓은 수감복 |
-| Modern Clothes Dryer | Glowbox3D | C (NoAI 조항) | FBX | 22.9 MB | 제외 | 설명에 "AI 학습 데이터 사용 금지" 조항이 있어 보류 |
+| **Laundry** | Elbolillo | A (CC BY 4.0) | GLB (converted) | 8.0 MB | Auto download | Retro laundry room scene |
+| **Washing Machine** | Gerardo Justel | A (CC BY 4.0) | GLB (converted) | 58.7 MB | Auto download | Washer with 4K textures |
+| **Wash Basin** | plaggy | A (CC BY 4.0)* | GLB (converted) | 28.9 MB | Auto download | Plastic basin, 4K PBR |
+| PSX Cell Block Sampler | heyheythere | A (CC BY 4.0) | GLB | 0.2 MB | Auto download | Folded uniforms |
+| Modern Clothes Dryer | Glowbox3D | C (NoAI clause) | FBX | 22.9 MB | Excluded | Its description forbids use as AI training data; on hold |
 
-\* Fab 라이선스 필드는 CC-BY인데 제목과 설명은 "CC0 1.0"이라고 적혀 있다.
-법적으론 더 보수적인 **CC BY 4.0**으로 취급하고 표기한다.
+\* The Fab license field says CC-BY, while the title and description say "CC0 1.0". Legally it's treated as the
+stricter **CC BY 4.0** and credited.
 
-### 5. 운동장 (yard)
+### 5. Yard
 
-| 에셋 | 판매자 | 라이선스 | 포맷 | 크기 | 상태 | 용도 |
+| Asset | Seller | License | Format | Size | Status | Use |
 |---|---|---|---|---|---|---|
-| **modular_chainlink_fence** (기존) | Poly Haven | A (CC0) | glTF | - | 보유 | 운동장 펜스/철망. 이 카테고리의 핵심 |
-| Classic Dome Jungle Gym | Cygnos | A (CC BY 4.0) | GLB | 263.8 MB | 자동 다운로드 | 3D 스캔 돔 정글짐. 무겁고 감옥 전용은 아님 |
-| Wire Obstacle / Defence Set | Richmond Nti | A (CC BY 4.0) | GLB (converted) | 149.5 MB | 선택 | 철조망/바리케이드. 필요할 때만 |
-| Spiky Iron Fence | Get Dead Entertainment | A (CC BY 4.0) | GLB (converted) | 82.6 MB | 선택 | 뾰족 철제 펜스. 대체재 있음 |
-| 기존 ambientCG | - | A (CC0) | JPG | - | 보유 | `gravel`, `chainlink`, `grating`, `concrete` |
+| **modular_chainlink_fence** (existing) | Poly Haven | A (CC0) | glTF | - | Have | Yard fence / chain-link. The core of this category |
+| Classic Dome Jungle Gym | Cygnos | A (CC BY 4.0) | GLB | 263.8 MB | Auto download | 3D-scanned dome jungle gym. Heavy, and not prison-specific |
+| Wire Obstacle / Defence Set | Richmond Nti | A (CC BY 4.0) | GLB (converted) | 149.5 MB | Optional | Barbed wire / barricades. Only when needed |
+| Spiky Iron Fence | Get Dead Entertainment | A (CC BY 4.0) | GLB (converted) | 82.6 MB | Optional | Spiked iron fence. Alternatives exist |
+| Existing ambientCG | - | A (CC0) | JPG | - | Have | `gravel`, `chainlink`, `grating`, `concrete` |
 
-- **경비탑, 감옥 버스, 농구 골대**는 무료 Fab에서 마땅한 것을 찾지 못했다.
-  필요하면 유료 킷 구매 또는 Blender 모델링으로 채운다.
-- 울타리는 263MB 스캔보다 **Poly Haven 철망 + CC0 콘크리트/자갈**이 성능과 품질
-  모두 낫다.
+- No suitable free **guard tower, prison bus or basketball hoop** was found on Fab. Fill them with a paid kit or
+  Blender modelling if needed.
+- For fences, **Poly Haven chain-link + CC0 concrete/gravel** beats the 263 MB scan in both performance and quality.
 
-### 6. 경비실 / 경찰 (guard room)
+### 6. Guard room / police
 
-| 에셋 | 판매자 | 라이선스 | 포맷 | 크기 | 상태 | 용도 |
+| Asset | Seller | License | Format | Size | Status | Use |
 |---|---|---|---|---|---|---|
-| **Police Station** | a9908244 | A (CC BY 4.0) | GLB (converted) | 78.4 MB | 자동 다운로드 | 경찰서 실내 전체 |
-| **Police Offices** | a9908244 | A (CC BY 4.0) | GLB (converted) | 85.8 MB | 자동 다운로드 | 경찰서 사무동 확장 |
-| PSX Police Station Kit Free | heyheythere | A (CC BY 4.0, AI 보조) | GLB | 0.2 MB | 자동 다운로드 | 레트로 경찰서 블록아웃 |
-| free security camera | Z-TR-ZTR | A (CC BY 4.0, AI 생성 지오메트리) | GLB | 67.9 MB | 자동 다운로드 | CCTV. 스캔이라 무거움 |
-| 기존 Poly Haven | - | A (CC0) | glTF | - | 보유 | `security_camera_01`, `wall_clock`, `metal_office_desk` |
+| **Police Station** | a9908244 | A (CC BY 4.0) | GLB (converted) | 78.4 MB | Auto download | Full police station interior |
+| **Police Offices** | a9908244 | A (CC BY 4.0) | GLB (converted) | 85.8 MB | Auto download | Police office wing |
+| PSX Police Station Kit Free | heyheythere | A (CC BY 4.0, AI-assisted) | GLB | 0.2 MB | Auto download | Retro police station blockout |
+| free security camera | Z-TR-ZTR | A (CC BY 4.0, AI-generated geometry) | GLB | 67.9 MB | Auto download | CCTV. Heavy, being a scan |
+| Existing Poly Haven | - | A (CC0) | glTF | - | Have | `security_camera_01`, `wall_clock`, `metal_office_desk` |
 
-- 통제실 콘솔, 무기고, 사물함은 전용 무료 에셋이 없다. Police Station/Offices +
-  Kenney/블록아웃으로 채우고, 필요하면 개별 프롭을 모델링한다.
+- There are no dedicated free assets for control-room consoles, the armory or lockers. Fill them with Police
+  Station/Offices + Kenney/blockout, and model individual props if needed.
 
-### 7. 캐릭터 (characters)
+### 7. Characters
 
-| 에셋 | 판매자 | 라이선스 | 포맷 | 크기 | 상태 | 용도 |
+| Asset | Seller | License | Format | Size | Status | Use |
 |---|---|---|---|---|---|---|
-| **Free Nomad** | Paul N | A (CC BY 4.0) | Unity 패키지 → **GLB 변환 완료** | 76.6 MB → GLB 75.5 MB | **준비 완료 · 쿡 성공** | 20,922 tris, 51본 바이폴드 리그, 1.68m A-포즈, `Take 001` 32프레임, 4K PBR(Albedo/Normal/ORM)+1K hair. 실사형 스캐빈저, **수감자 테스트 타깃**. `Scavenger.glb`, `.amdl` 69 MB |
-| **Survival Character** | Arberry | B (Fab Standard) | FBX + 텍스처 | 9.4 MB + 609 MB | FBX만 다운로드 | 남성, 모듈 의상, Epic Skeleton 5.1, 8K 텍스처. **ATLAS 스킨 미지원으로 보류** |
-| Mall Cop — Animated | Tony Flanagan | A (CC BY 4.0) | GLB | 15.8 MB | 자동 다운로드 | 애니메이션 내장. 스킨 지원 후 테스트 |
-| Zombie Number 6 — Animated | Tony Flanagan | A (CC BY 4.0) | GLB | 78.5 MB | 자동 다운로드 | 애니메이션 내장. 스킨 지원 후 테스트 |
-| Ninja Number 6 — Animated | Tony Flanagan | A (CC BY 4.0) | GLB | 43.0 MB | 자동 다운로드 | 애니메이션 내장. 스킨 지원 후 테스트 |
-| VitruvianGodot (기존) | ibrews | A (CC0) | Godot 프로젝트 | - | 보유 | 포토리얼 휴먼, FACS. GLB 변환 + 스킨 지원 필요 |
-| Mixamo (추후) | Adobe | B (무료, 재배포 금지) | FBX | - | 보류 | 걷기/뛰기/전투 클립 보충 |
+| **Free Nomad** | Paul N | A (CC BY 4.0) | Unity package → **converted to GLB** | 76.6 MB → GLB 75.5 MB | **Ready · cooks** | 20,922 tris, 51-bone biped rig, 1.68 m A-pose, `Take 001` 32 frames, 4K PBR (Albedo/Normal/ORM) + 1K hair. Realistic scavenger, **the inmate test target**. `Scavenger.glb`, `.amdl` 69 MB |
+| **Survival Character** | Arberry | B (Fab Standard) | FBX + textures | 9.4 MB + 609 MB | FBX downloaded only | Male, modular outfit, Epic Skeleton 5.1, 8K textures. On hold |
+| Mall Cop — Animated | Tony Flanagan | A (CC BY 4.0) | GLB | 15.8 MB | Auto download | Built-in animation |
+| Zombie Number 6 — Animated | Tony Flanagan | A (CC BY 4.0) | GLB | 78.5 MB | Auto download | Built-in animation |
+| Ninja Number 6 — Animated | Tony Flanagan | A (CC BY 4.0) | GLB | 43.0 MB | Auto download | Built-in animation |
+| VitruvianGodot (existing) | ibrews | A (CC0) | Godot project | - | Have | Photoreal humans, FACS. Needs GLB conversion |
+| Mixamo (later) | Adobe | B (free, no redistribution) | FBX | - | On hold | Extra walk / run / combat clips |
 
-- **GTA6급 수감자 캐릭터는 무료로 없다.** 현재 선택지는 (1) Free Nomad(CC BY,
-  GTA5급)를 수감복으로 리텍스처, (2) VitruvianGodot + Mixamo, (3) MetaHuman
-  (무료지만 CC0가 아니고 UE EULA 적용, `metahuman` 포맷), (4) 외주/에셋 구매다.
-- Fab 무료 리스팅 975개를 조사한 결과 **CC0 캐릭터는 0개**였다. 전부 CC BY 4.0이거나
-  Fab Standard다.
-- MetaHuman(Fab의 Editable Metahuman – Hannah 등)은 GTA6급 얼굴이지만 Fab Standard
-  이고 UE 전용 포맷이라 ATLAS에 바로 넣을 수 없다. UE/Maya에서 FBX로 내보내는
-  파이프라인이 필요하다.
-- ATLAS의 glTF 임포터가 **스킨·모프타깃을 아직 읽지 않는다**. 따라서 캐릭터는
-  엔진 쪽 스키닝 지원이 들어오기 전까지는 정적 바인드 포즈로만 보인다.
+- **There's no free GTA 6-grade inmate character.** The options are (1) retexture Free Nomad (CC BY, GTA 5-grade) in a
+  prison uniform, (2) VitruvianGodot + Mixamo, (3) MetaHuman (free but not CC0, under the UE EULA, `metahuman` format),
+  (4) outsourcing or buying assets.
+- A survey of 975 free Fab listings found **zero CC0 characters**. All are CC BY 4.0 or Fab Standard.
+- MetaHumans (such as Fab's Editable Metahuman – Hannah) have GTA 6-grade faces but are Fab Standard in a UE-only
+  format, so they can't go straight into ATLAS. They need a pipeline exporting FBX from UE/Maya.
 
-### 8. 애니메이션 (animations)
+### 8. Animations
 
-| 소스 | 라이선스 | 포맷 | 상태 | 용도 |
+| Source | License | Format | Status | Use |
 |---|---|---|---|---|
-| **KinemIQ** (기존) | A (CC0) | GLB + FBX | 보유 | 36종: 걷기/뛰기/전투/좀비 등 |
-| Mall Cop / Zombie / Ninja 내장 클립 | A (CC BY 4.0) | GLB | 자동 다운로드 | 캐릭터에 포함된 애니메이션 |
-| Mixamo | B (무료, 재배포 금지) | FBX | 보류 | KinemIQ에 없는 동작 보충 |
+| **KinemIQ** (existing) | A (CC0) | GLB + FBX | Have | 36 clips: walk / run / combat / zombie and so on |
+| Mall Cop / Zombie / Ninja built-in clips | A (CC BY 4.0) | GLB | Auto download | Animations included with the characters |
+| Mixamo | B (free, no redistribution) | FBX | On hold | Motions KinemIQ lacks |
 
-- ATLAS는 **노드 TRS 애니메이션**(문, 게이트, 조명)은 재생할 수 있지만,
-  **스켈레탈 애니메이션**은 스킨 임포트가 없어 아직 불가능하다.
-- 첫 상호작용은 캐릭터가 아니라 **슬라이딩 감방 문, 게이트, CCTV 회전**으로
-  구현하는 것이 좋다.
+### 9. City / validation
 
-### 9. 도시 / 검증 (city / validation)
-
-| 에셋 | 판매자 | 라이선스 | 포맷 | 크기 | 상태 | 용도 |
+| Asset | Seller | License | Format | Size | Status | Use |
 |---|---|---|---|---|---|---|
-| **Tokyo Takeshiba PLATEAU Game-Ready Sample v2** | Authentic Japan 3D Assets | A (CC BY 4.0, AI 보조) | BLEND + FBX + **GLB** | 227.9 MB (GLB 465 MB) | 자동 다운로드 | 600m × 600m 도쿄 블록, 6개 빌딩, 도로/배수/보도, LOD 0/1/2. **GLB 포함, 텍스처 3.61 GB로 쿡 보류** |
-| FREE Testing Chamber | Larissa Sgobbo | A (CC BY 4.0) | GLB (converted) | 0.1 MB | 자동 다운로드 | 렌더러 검증용. 바닥/유리/텍스처 없음 |
+| **Tokyo Takeshiba PLATEAU Game-Ready Sample v2** | Authentic Japan 3D Assets | A (CC BY 4.0, AI-assisted) | BLEND + FBX + **GLB** | 227.9 MB (GLB 465 MB) | Auto download | 600 m × 600 m Tokyo block, 6 buildings, roads / drainage / sidewalks, LOD 0/1/2. **Has a GLB; cooking on hold over 3.61 GB of textures** |
+| FREE Testing Chamber | Larissa Sgobbo | A (CC BY 4.0) | GLB (converted) | 0.1 MB | Auto download | For renderer checks. Floor / glass, no textures |
 
-- Tokyo 패키지에는 465 MB GLB가 들어 있어 FBX 변환은 필요 없다. 텍스처 140장이
-  전부 PNG지만 **8K 4장 포함 원본 RGBA만 3.61 GB**라 `.amdl`로 쿡하면 약 3.7 GB가
-  된다. 지금은 쿡하지 않고, BC7/KTX2 압축·텍스처 다운스케일/LOD 스트리밍을 먼저
-  구현한 뒤 **감옥 블록 → 운동장 → 도시 블록** 순서로 확장한다. `EXT_texture_webp`가
-  선언돼 있지만 실제 이미지는 전부 PNG다.
+- The Tokyo package includes a 465 MB GLB, so no FBX conversion is needed. All 140 textures are PNG, but **the raw RGBA
+  alone, including four 8K images, is 3.61 GB**, about 3.7 GB once cooked to `.amdl`. It isn't cooked for now: first
+  BC7/KTX2 compression and texture downscaling / LOD streaming, then expand **prison block → yard → city block**.
+  `EXT_texture_webp` is declared but every image is actually PNG.
 
-## ATLAS 임포트 현황
+## ATLAS import status
 
-현재 ATLAS(`crates/atlas-asset/src/gltf.rs`)가 읽는 것:
+What ATLAS reads (`crates/atlas-asset/src/gltf.rs`):
 
-- 메시 position / normal / UV, 인덱스
-- 머티리얼 **base color factor + base color texture**, `KHR_materials_unlit`
-- 노드 TRS, 노드 TRS 애니메이션(STEP/LINEAR, CUBICSPLINE은 선형 근사)
-- PNG 텍스처(내장/외부)
+- Mesh position / normal / UV, indices
+- Material **base color factor + base color texture**, `KHR_materials_unlit`
+- Node TRS, node TRS animation (STEP/LINEAR; CUBICSPLINE approximated linearly)
+- Skins (joints / weights / inverse bind matrices)
+- PNG and baseline JPEG textures (embedded / external)
 
-아직 읽지 않는 것:
+Not read yet:
 
-- **스킨(조인트/가중치)**, 모프 타깃, sparse accessor
-- normal / metallic-roughness / occlusion / emissive 텍스처
-- IBL, PBR BRDF, SSAO, GI 등 렌더러 기능
+- Morph targets, sparse accessors
+- normal / metallic-roughness / occlusion / emissive textures from glTF materials
 
-렌더러는 현재 **base color × 태양광 + 환경광**, 2048 해상도 섀도 1개, ACES
-톤매핑 수준이다. GTA6급 비주얼은 엔진 쪽에서 PBR/IBL/그림자/GI/포스트프로세스가
-추가로 필요하다.
+### Texture format: no decoding at runtime
 
-### 텍스처 포맷: PNG만, 런타임 디코딩 없음
+- The game runtime doesn't read PNG/JPEG. `atlas-cook` unpacks source textures to **raw RGBA8** in `.amdl`, and the
+  renderer uploads that raw data to the GPU (`create_texture`).
+- So PNG/JPEG are only **cook input formats**.
+- Fab GLBs often have JPEG base colors (14 of the sampler's 15). `tools/glb_png.py` turns them into PNG before cooking;
+  it's a lossless re-encode, so there's no further quality loss.
+- Cost: GLBs get a little bigger (for example the bunk 4.65 MB → 5.28 MB, +14%).
+- The real cost is elsewhere: `.amdl` doesn't compress textures, so one 2K texture is 16 MB (bunk 5.3 MB GLB →
+  17.1 MB `.amdl`). GPU compression such as BC7/KTX2 is needed before release, independently of JPEG support.
 
-- 게임 런타임은 PNG/JPEG를 읽지 않는다. `atlas-cook`이 소스 텍스처를 **RGBA8 raw**로
-  풀어 `.amdl`에 저장하고, 렌더러는 그 raw를 GPU에 올린다(`create_texture`).
-- 즉 PNG/JPEG는 **쿡 입력 포맷**일 뿐이다. JPEG 디코더가 없어도 게임에는 지장이 없고,
-  소스만 PNG로 통일하면 된다.
-- Fab GLB는 JPEG 베이스컬러가 흔하다(샘플러 15개 중 14개). `tools/glb_png.py`로
-  PNG로 바꾼 뒤 쿡한다. 무손실 재인코딩이라 추가 화질 손실은 없다.
-- 대가: GLB가 조금 커진다(예: 벙크 4.65MB → 5.28MB, +14%).
-- 진짜 비용은 따로 있다. `.amdl`은 텍스처를 압축하지 않아 2K 텍스처 1장이 16MB가
-  된다(벙크 5.3MB GLB → 17.1MB `.amdl`). 출시 전에 BC7/KTX2 같은 GPU 압축이
-  필요하며, 이는 JPEG 지원과 무관한 문제다.
+### Check results (2026-12-15)
 
-### 검증 결과 (2026-12-15)
+Of the 19 downloaded Fab assets (by folder), the 18 with GLBs — **84 GLBs** — were checked:
 
-다운로드된 Fab 에셋 19개(폴더 기준) 중 GLB가 있는 18개·**GLB 84개**를 점검한 결과:
-
-- **쿡 83개 성공 / 0개 실패** (Tokyo Takeshiba 1개는 쿡 보류 — 위 참고)
-- 초기에는 JPEG 베이스컬러 15개(Free Prison Cell Sampler 14 + Police Station 1)가
-  실패했으나 `tools/glb_png.py`로 PNG 재작성 후 전부 성공했다.
-- `tools/fab_report.py`가 경고한 5개:
-  - 스킨 4개(Free Nomad, Mall Cop, Ninja 6, Zombie 6) — GLB에는 스킨·애니메이션이
-    정상 저장돼 있고 ATLAS가 아직 스킨을 무시한다는 표시. 쿡은 성공(바인드 포즈).
-  - Tokyo 1개 — 실제 이미지는 PNG지만 `EXT_texture_webp` 확장이 선언돼 있음.
-- Free Nomad: 11,817v / 20,922t / 4 meshes / 스킨 51본 / `Take 001` 165채널,
-  `.amdl` 69 MB (0.83초). 바인드 포즈 높이 1.68m.
-- Tokyo 제외 전체 재쿡: `cooked 83, failed 0` (앞선 82개 + Free Nomad 1개).
+- **83 cooked / 0 failed** (Tokyo Takeshiba, 1, is on hold — see above)
+- At first 15 JPEG base colors (Free Prison Cell Sampler 14 + Police Station 1) failed; all succeeded after rewriting
+  them as PNG with `tools/glb_png.py`.
+- The 5 `tools/fab_report.py` warned about:
+  - 4 skinned (Free Nomad, Mall Cop, Ninja 6, Zombie 6): skins and animations are stored correctly in the GLB.
+  - 1 Tokyo: the images are PNG, but the `EXT_texture_webp` extension is declared.
+- Free Nomad: 11,817 v / 20,922 t / 4 meshes / 51-bone skin / `Take 001` with 165 channels, `.amdl` 69 MB (0.83 s).
+  Bind-pose height 1.68 m.
+- Full re-cook without Tokyo: `cooked 83, failed 0` (the earlier 82 + Free Nomad).
 
 ```bash
-# JPEG → PNG 변환 후 재쿡
+# re-cook after JPEG → PNG
 python3 tools/glb_png.py --in-place assets/fab/free_prison_cell_sampler
 cargo run -p atlas-cook --release -- \
   assets/fab/free_prison_cell_sampler /tmp/opencode/cooked_sampler
 # cooked 15, failed 0
 
-# Free Nomad (캐릭터 테스트 타깃)
+# Free Nomad (character test target)
 cargo run -p atlas-cook --release -- \
   assets/fab/free_nomad /tmp/opencode/cooked_final/free_nomad
 # cooked 1, failed 0
 ```
 
-### 쿡 방법
+### Cooking
 
 ```bash
-# ATLAS 저장소에서
+# in the ATLAS repository
 cargo run -p atlas-cook --release -- \
   /home/kwang/Documents/git-repos/prison/assets/fab \
   /tmp/opencode/cooked_prison
 
-# 결과 요약
+# summary of a result
 cargo run -p atlas-cook --release -- --info /tmp/opencode/cooked_prison/....amdl
 ```
 
-GLB 소스는 `cooked/....amdl`로 변환된다. FBX는 바이너리면 `tools/fbx_to_glb.py`로,
-ASCII면 Assimp로 GLB를 만든 뒤 후처리 도구를 거쳐 같은 과정을 밟는다.
+GLB sources become `cooked/....amdl`. Binary FBX goes through `tools/fbx_to_glb.py`, ASCII FBX through Assimp to GLB
+and the post-processing tools, then the same steps.
 
-## 권장 버티컬 슬라이스 순서
+## Recommended vertical-slice order
 
-1. **감방 1칸**: Free Prison Cell Sampler → ATLAS 쿡 → 스케일/머티리얼/문 확인
-2. **블록/복도**: PSX Cell Block Sampler + Abandoned Prison 프롭
-3. **식당/세탁실**: Metal Food Tray, Laundry, Washing Machine
-4. **운동장**: Poly Haven 철망 + ambientCG 자갈/콘크리트 + 경비등
-5. **경비실**: Police Station / Police Offices + CCTV
-6. **도시**: Tokyo Takeshiba FBX → GLB 변환 후 확장
-7. **캐릭터**: ATLAS 스킨 임포트 구현 후 Free Nomad(`Take 001`) → 수감복 리텍스처,
-   이후 Mixamo/추가 애니메이션
+1. **One cell**: Free Prison Cell Sampler → ATLAS cook → check scale / materials / door
+2. **Block / corridor**: PSX Cell Block Sampler + Abandoned Prison props
+3. **Mess hall / laundry**: Metal Food Tray, Laundry, Washing Machine
+4. **Yard**: Poly Haven chain-link + ambientCG gravel/concrete + guard lights
+5. **Guard room**: Police Station / Police Offices + CCTV
+6. **City**: expand after converting Tokyo Takeshiba FBX → GLB
+7. **Characters**: Free Nomad (`Take 001`) → prison-uniform retexture, then Mixamo / more animation
 
-## 라이선스 주의
+## License notes
 
-- CC BY 에셋은 게임 크레딧과 [THIRD_PARTY_ASSETS.md](THIRD_PARTY_ASSETS.md)에
-  **저자, 에셋명, 원본 URL, 라이선스 URL**을 남긴다.
-- Fab Standard / Megascans 에셋은 상업 게임에 써도 되지만 **원본 파일을 재배포하면
-  안 된다**. `assets/fab/`를 공개 저장소에 올리지 않는다.
-- AI 생성/보조 표시가 있는 에셋(PSX 킷, Tokyo, CCTV)은 품질과 권리 리스크를
-  별도로 검토한다.
-- 제목과 라이선스가 충돌하는 에셋(Wash Basin)은 더 보수적인 라이선스로 취급한다.
-- NoAI 조항이 붙은 에셋(Modern Clothes Dryer)은 라이브러리에서 제외했다.
-- 유료 킷(전체 PSX Prison Kit, AssetsFactory 219종, Modular Prison)은 포함하지 않았다.
+- CC BY assets get **author, asset name, source URL and license URL** in the game credits and
+  [THIRD_PARTY_ASSETS.md](THIRD_PARTY_ASSETS.md).
+- Fab Standard / Megascans assets can be used in a commercial game but **the original files must not be
+  redistributed**. Never put `assets/fab/` in a public repository.
+- Assets marked AI-generated/assisted (the PSX kits, Tokyo, CCTV) get a separate quality and rights review.
+- Assets whose title and license disagree (Wash Basin) are treated under the stricter license.
+- Assets with a NoAI clause (Modern Clothes Dryer) were left out of the library.
+- Paid kits (the full PSX Prison Kit, AssetsFactory's 219 pieces, Modular Prison) aren't included.
 
-## 원본 링크
+## Source links
 
 - Free Prison Cell Sampler — <https://www.fab.com/listings/80019141-882a-4015-95de-660b36e051fb>
 - PSX Prison Kit Free – Cell Block Sampler — <https://www.fab.com/listings/2f67f093-6906-4980-9b9a-9736c565fb32>

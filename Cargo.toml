@@ -2,11 +2,16 @@
 name = "prison"
 version = "0.1.0"
 edition = "2024"
-description = "EVERWORLD: PRISON — a single-player prison-escape vertical slice on the ATLAS engine"
+description = "Prison — a single-player prison-escape vertical slice on the ATLAS engine"
 license = "Apache-2.0"
 
 [dependencies]
 atlas = { path = "../atlas/crates/atlas" }
+
+[features]
+# Video mode (src/video.rs): offline recording of the demo for editing.
+# Development only; tools/package.py builds without it.
+video = []
 
 [profile.dev]
 opt-level = 1

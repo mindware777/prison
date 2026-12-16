@@ -1,4 +1,4 @@
-//! Scene 1 — 00:00 기상. Black screen and the guard's wake-up call, a slow
+//! Scene 1 — 00:00 Wake-up. Black screen and the guard's wake-up call, a slow
 //! camera move over the cell in morning light, the protagonist getting up
 //! from the bunk, then free exploration: bed, sink, door, window. When all
 //! four are seen, roll call: the cell door slides open.
@@ -188,9 +188,12 @@ fn angle_diff(a: f32, b: f32) -> f32 {
 const INTRO_KEYS: &[(f32, [f32; 3], [f32; 3])] = &[
     (0.0, [0.55, 2.05, -3.05], [-0.05, 2.35, -4.3]),
     (2.6, [0.6, 1.85, -2.85], [-0.25, 1.4, -3.9]),
-    (4.6, [0.75, 1.35, -1.35], [-0.6, 0.55, -2.6]),
-    (6.6, [0.95, 1.2, -0.95], [-0.75, 0.95, -2.25]),
-    (9.0, [0.85, 1.55, -0.55], [-0.35, 1.15, -2.2]),
+    (3.6, [0.30, 1.37, -1.68], [-0.49, 1.15, -2.31]),
+    (4.8, [-0.50, 1.29, -1.49], [-0.43, 1.17, -2.25]),
+    (5.7, [-1.11, 1.29, -1.61], [-0.31, 1.15, -2.12]),
+    (6.6, [-1.09, 1.30, -1.25], [-0.32, 1.26, -2.32]),
+    (7.35, [-0.57, 1.41, -0.85], [-0.31, 1.38, -2.27]),
+    (9.0, [0.85, 1.55, -0.55], [-0.35, 1.29, -2.2]),
 ];
 
 fn catmull(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t: f32) -> Vec3 {
@@ -319,7 +322,7 @@ impl WakeUp {
             cam_target: Vec3::Z,
             cam_blend: 0.0,
             fov: 58.0,
-            auto: std::env::var("PRISON_AUTO").is_ok(),
+            auto: crate::autoplay(),
             done: [false; 4],
             action: None,
             lines,
@@ -510,6 +513,11 @@ impl WakeUp {
             c.update(&w.rigs, &w.lib, dt);
             if c.rig == RIG_PLAYER {
                 w.align_bunk(c);
+                if self.phase == Phase::Intro && !self.stood_up {
+                    let attention = smooth((self.t - 7.2) / 1.15);
+                    let rise = smooth((self.t - (STAND_AT - 0.64)) / 0.64);
+                    c.look_offset(&w.rigs, -0.93 * attention * (1.0 - rise), (0.30 - 0.09 * attention) * (1.0 - rise));
+                }
             }
             c.update_cloth(e.renderer(), &w.rigs, dt);
         }
@@ -901,6 +909,7 @@ impl WakeUp {
         let r = e.renderer();
         r.draw_batch(&w.level.batch);
         r.draw_batch(&w.level.yard);
+        r.draw_batch(&w.level.compound);
         let dx = -self.door_open * DOOR_W * 0.94;
         for &(mesh, mat) in &w.level.door {
             r.draw_mesh(mesh, mat, DVec3::ZERO, Mat4::from_translation(Vec3::new(DOOR_X0 + dx, 0.0, DOOR_Z)), DrawParams::default());
@@ -1002,10 +1011,12 @@ pub fn morning(sun_dir: Vec3) -> Environment {
         sun_color: Vec3::new(1.0, 0.67, 0.38) * 8.0,
         sky_zenith: Vec3::new(0.18, 0.36, 0.78),
         sky_horizon: Vec3::new(0.95, 0.85, 0.7),
-        ambient_sky: Vec3::new(0.3, 0.32, 0.36),
-        ambient_ground: Vec3::new(0.2, 0.18, 0.15),
+        ambient_sky: Vec3::new(0.19, 0.22, 0.29),
+        ambient_ground: Vec3::new(0.106, 0.089, 0.075),
         fog_color: Vec3::new(0.53, 0.44, 0.33),
-        fog_density: 0.018,
+        // Light haze: the whole compound is out there now (was 0.018 when
+        // the yard wall ended the world).
+        fog_density: 0.008,
         exposure: 1.3,
         shadows: true,
         shadow_extent: 12.0,

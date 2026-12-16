@@ -168,6 +168,14 @@ pub struct Obj {
 }
 
 /// Sim agents the scene shows as bodies.
+/// At most this many crowd bodies in a scene, whatever the place holds
+/// (the other agents still live in the sim, just without a body).
+pub const GATHER_MAX: usize = 16;
+/// And at most `CLOSE_MAX` of them within `CLOSE_RADIUS` m of the player,
+/// where characters are drawn at full detail.
+pub const CLOSE_MAX: usize = 8;
+pub const CLOSE_RADIUS: f32 = 6.0;
+
 pub struct CrowdCfg {
     pub places: Vec<PlaceId>,
     pub max_inmates: usize,
@@ -260,7 +268,7 @@ impl Play {
             ground: 0.0,
             crowd: None,
             crowd_timer: 0.0,
-            auto: std::env::var("PRISON_AUTO").is_ok(),
+            auto: crate::autoplay(),
             auto_wait: 0.0,
             auto_spot: None,
             hud: true,
@@ -710,8 +718,23 @@ impl Play {
             }
             inmates.sort_by(|a, b| a.0.total_cmp(&b.0));
             guards.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let mut want: Vec<AgentId> = inmates.iter().take(cfg.max_inmates).map(|x| x.1).collect();
-            want.extend(guards.iter().take(cfg.max_guards).map(|x| x.1));
+            // Guards first (there are few), then the nearest inmates, within
+            // the gathering caps: bodies are the costliest thing to draw, and
+            // a crowd packed around the camera is all full-detail meshes.
+            let mut want: Vec<AgentId> = guards.iter().take(cfg.max_guards.min(GATHER_MAX)).map(|x| x.1).collect();
+            let mut close = guards.iter().take(want.len()).filter(|x| x.0 < CLOSE_RADIUS).count();
+            for &(d, id) in &inmates {
+                if want.len() >= GATHER_MAX || want.len() >= cfg.max_guards.min(GATHER_MAX) + cfg.max_inmates {
+                    break;
+                }
+                if d < CLOSE_RADIUS {
+                    if close >= CLOSE_MAX {
+                        continue;
+                    }
+                    close += 1;
+                }
+                want.push(id);
+            }
             // Release bodies no longer wanted (or whose agent left).
             for b in self.bodies.iter_mut().filter(|b| b.crowd && b.agent.is_some()) {
                 let id = b.agent.expect("agent");
@@ -874,6 +897,11 @@ impl Play {
         let mut eye = pivot + (want_eye - pivot) * (k - 0.06).max(0.1);
         eye.y = eye.y.max(self.ground + 0.3);
         let target = pivot + f * 2.0;
+        // Debug: PRISON_CAM="ex,ey,ez,tx,ty,tz" pins the camera (as in scene 1).
+        let (eye, target) = match std::env::var("PRISON_CAM").ok().map(|v| v.split(',').filter_map(|x| x.trim().parse::<f32>().ok()).collect::<Vec<_>>()) {
+            Some(v) if v.len() == 6 => (Vec3::new(v[0], v[1], v[2]), Vec3::new(v[3], v[4], v[5])),
+            _ => (eye, target),
+        };
         if self.cam_eye == Vec3::ZERO {
             self.cam_eye = eye;
             self.cam_target = target;
@@ -889,6 +917,16 @@ impl Play {
         let focus = self.cam_eye + fwd * 6.0;
         env.shadow_center = Some(DVec3::from_vec3(focus));
         env.shadow_extent = 16.0;
+        if w.areas.indoors(self.cam_eye) {
+            env.fog_density *= 0.25;
+        } else if w.areas.outdoors(self.cam_eye) && !self.night {
+            // Full sun on pale asphalt and concrete: expose for it.
+            env.exposure *= 0.72;
+        }
+        // Debug: PRISON_FOG=density overrides the haze (0 = none).
+        if let Some(f) = std::env::var("PRISON_FOG").ok().and_then(|v| v.parse::<f32>().ok()) {
+            env.fog_density = f;
+        }
         r.set_environment(env);
     }
 
@@ -896,6 +934,7 @@ impl Play {
         let r = e.renderer();
         r.draw_batch(&w.level.batch);
         r.draw_batch(&w.level.yard);
+        r.draw_batch(&w.level.compound);
         r.draw_batch(&w.areas.batch);
         for &(mesh, mat) in &w.level.door {
             r.draw_mesh(mesh, mat, DVec3::ZERO, atlas::math::Mat4::from_translation(Vec3::new(crate::level::DOOR_X0, 0.0, crate::level::DOOR_Z)), atlas::render::DrawParams::default());

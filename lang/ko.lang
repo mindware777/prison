@@ -1,15 +1,16 @@
-# EVERWORLD: PRISON — 한국어 언어 팩 (다운로드용).
-# 기본 언어(영어, lang/en.lang)의 모든 키를 번역한다. 빠진 키는 영어로 표시된다.
+# Prison — Korean language pack (downloaded on demand).
+# Translates every key from the default language (English, lang/en.lang). Missing keys fall back to English.
 @language = ko
 @name = 한국어
 @version = 1
 
-# --- 타이틀, 메뉴 -------------------------------------------------------------
+# --- Title, menus -----------------------------------------------------------
 title.tagline = 탈출은 이미 시작됐다.
 title.block = BLOCK 09
 title.header = ATLAS ENGINE  ·  싱글 플레이어  ·  10분 버티컬 슬라이스
 menu.start = 시작
 menu.options = 설정
+menu.character = 캐릭터
 menu.quit = 종료
 menu.resume = 계속하기
 menu.title = 타이틀로
@@ -47,7 +48,7 @@ hud.mouse = 마우스
 hud.choose = 선택
 hud.suspicion = 수상도
 
-# --- 장면 목록 -----------------------------------------------------------------
+# --- Scene list -------------------------------------------------------------
 scene.1.title = 기상
 scene.2.title = 감옥의 일상
 scene.3.title = 첫 번째 사건
@@ -56,7 +57,7 @@ scene.5.title = 경비의 의심
 scene.6.title = 탈출의 실마리
 scene.7.title = 클리프행어
 
-# --- 화자 ----------------------------------------------------------------------
+# --- Speakers ---------------------------------------------------------------
 speaker.guard = 경비
 speaker.inmate = 죄수
 speaker.neighbour = 옆 감방
@@ -68,7 +69,7 @@ speaker.pa = 방송
 speaker.radio = 무전
 speaker.me = 나
 
-# --- 장면 1: 기상 ----------------------------------------------------------------
+# --- Scene 1: Wake Up --------------------------------------------------------
 s1.spot.bed = 침대에 앉기
 s1.spot.sink = 세면대 사용
 s1.spot.door = 철창 문 확인
@@ -95,7 +96,7 @@ s1.obj.wait_hint = 경비가 문을 연다
 s1.obj.leave = 복도로 나가기
 s1.obj.leave_hint = 열린 문으로
 
-# --- 장면 2: 감옥의 일상 (식당, 아침) -----------------------------------------------
+# --- Scene 2: Prison Life (mess hall, morning) -------------------------------
 s2.obj = 아침 식사
 s2.obj_hint = 9동이 먼저 먹는다
 s2.item.tray = 식판 받기
@@ -122,7 +123,7 @@ s2.guard.escape = 거기, 뭐가 그렇게 재밌어?
 s2.baek.escape2 = …그래도 배짱은 있구먼. 얘기는 나중에 하자. 여기선 안 돼.
 s2.baek.eat = 먹어 둬. 오늘 문이 심상치 않아. 힘이 필요할 거다.
 
-# --- 장면 3: 첫 번째 사건 (싸움) ------------------------------------------------------
+# --- Scene 3: First Incident (fight) -----------------------------------------
 s3.baek.look = 저기 봐. 빤히 쳐다보진 말고.
 s3.baek.moon = 문이 일주일 내내 이 순간만 기다렸지.
 s3.moon.owe = 곽! 빚진 거 오늘 갚아라!
@@ -148,7 +149,7 @@ s3.baek.joined = 곽은 그걸 잊지 않을 거다. 경비들도 마찬가지�
 s3.baek.snooped = 뭘 좀 봤나 보군? 좋아. 혼자만 알고 있어.
 s3.baek.watched = 현명해. 여기선 구경만 공짜야. 나머진 전부 대가가 있지.
 
-# --- 장면 4: 이상한 부탁 (세탁실) ------------------------------------------------------
+# --- Scene 4: A Strange Favor (laundry) --------------------------------------
 s4.baek.listen = 여기서 나가고 싶으면 내 말을 들어.
 s4.baek.dryer = 왼쪽에서 세 번째 건조기. 보풀 필터 밑에 뭐가 있어. 그걸 가져와.
 s4.baek.guard = 경비 조심해. 그놈이 이쪽을 보면 넌 시트를 개는 거야.
@@ -173,7 +174,7 @@ s4.baek.cart = 카트에? 머리 좀 쓰네. 카트는 주방으로 나가고, �
 s4.think.route = 주방 서비스 문. 같은 길이다.
 s4.baek.seen = 그리고 눈에 띄지 마. 경비들이 벌써 네 얘기를 하더라.
 
-# --- 장면 5: 경비의 의심 (9동 복도) -----------------------------------------------------
+# --- Scene 5: Guard's Suspicion (Block 9 corridor) ---------------------------
 s5.obj = 감방으로 돌아가기
 s5.obj_hint = 운동장 시간까지 감방 대기
 s5.item.cell = 감방으로 돌아가기
@@ -198,7 +199,7 @@ s5.think.baek = 백씨가 좋아하지 않겠군.
 s5.jang.clean = 깨끗하네. …지금은. 감방으로 들어가.
 s5.think.end = 여기선 하루하루가 시험이다.
 
-# --- 장면 6: 탈출의 실마리 (운동장) -------------------------------------------------------
+# --- Scene 6: Clue to Escape (yard) ------------------------------------------
 s6.obj = 운동장 시간
 s6.obj_hint = 백씨가 벤치에 앉아 있다
 s6.item.baek = 백씨와 대화
@@ -224,7 +225,7 @@ s6.think.wire = 쓰레기통 뒤 철조망이 처져 있다. 기어서 지나갈
 s6.think.building = 설비동. 노란 문, 웅웅대는 발전기. 거기서 시작이다.
 s6.think.done = 감시탑, 철조망, 문. 2분. 해볼 만하다.
 
-# --- 장면 7: 클리프행어 (야간 점호) -------------------------------------------------------
+# --- Scene 7: Cliffhanger (night roll call) ----------------------------------
 s7.pa.count = 9동, 야간 점호! 전원 문 앞에 서!
 s7.guard.low = …41번. 다음.
 s7.guard.mid = 앞만 봐, 신참. 오늘 꽤 바빴더군.
@@ -243,7 +244,7 @@ s7.radio = 9동, 이상 징후 보고 바람.
 s7.radio.watch = 9동, 이상 징후 보고 바람. 01호 감방 주시할 것.
 s7.think.last = 내일 밤.
 
-# --- 엔딩 화면 -------------------------------------------------------------------------
+# --- Ending screen -----------------------------------------------------------
 end.mess.who = 백씨에게 누구냐고 물었다.
 end.mess.ignored = 아침 식사 때 고개를 숙이고 있었다.
 end.mess.escape = 탈출 방법을 물었다 — 너무 큰 소리로.
@@ -262,7 +263,7 @@ end.in.yes = 탈출에 합류했다.
 end.in.no = 아직 결정하지 않았다.
 end.stats = 백씨의 신뢰 {trust}   ·   경비 수상도 {suspicion}%
 
-# --- 시뮬레이션 -----------------------------------------------------------------------
+# --- Simulation --------------------------------------------------------------
 bark.warn_bars = 철창에서 손 떼. 뒤로 물러서!
 bark.warn_bars_again = 두 번 말 안 한다. 한 번만 더 하면 독방이야.
 bark.neighbour_noise = 아침부터 시끄럽게 굴지 마, 신참.
@@ -310,3 +311,32 @@ overlay.thinks = 이번 프레임 사고: F{f} N{n} Far{far} D{d}
 overlay.cost = 비용 {total} µs (티어 {retier} · 사고 {think} · 적용 {apply})
 overlay.fights = 싸움 {fights}   제지 {separated}   거부된 의도 {rejected}
 overlay.guard = {name} — {act}   수상도 {suspicion}%
+
+look.title = 캐릭터
+look.hair = 머리 색
+look.skin = 피부 톤
+look.applied = 적용됨
+look.not_applied = 적용 안 됨
+look.saved = 저장됨
+look.key.choose = 선택
+look.key.category = 항목
+look.key.turn = 회전
+look.key.zoom = 얼굴 / 전신
+look.key.apply = 적용
+look.key.back = 뒤로
+look.hair.natural = 기본
+look.hair.black = 검정
+look.hair.dark_brown = 짙은 갈색
+look.hair.brown = 갈색
+look.hair.light_brown = 밝은 갈색
+look.hair.auburn = 적갈색
+look.hair.ginger = 진저
+look.hair.blonde = 금발
+look.hair.platinum = 플래티넘
+look.hair.gray = 회색
+look.hair.white = 백발
+look.skin.natural = 기본
+look.skin.light = 밝게
+look.skin.tan = 그을린
+look.skin.brown = 갈색
+look.skin.deep = 짙게

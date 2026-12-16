@@ -14,13 +14,28 @@ from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import groom
+import workshirt
+
 SRC = ROOT / "assets/characters/VitruvianGodot/godot_project"
 OUT = ROOT / "assets/custom/block09"
 QA = Path("/tmp/b09hero")
 QA.mkdir(exist_ok=True)
 stage = sys.argv[sys.argv.index("--") + 1] if "--" in sys.argv else "review"
-assert stage in ("review", "portrait", "game", "final")
-game = stage == "game"
+wardrobe = stage in ("fitting", "tailor", "uniform", "uniform-source", "uniform-game")
+assert wardrobe or stage in ("review", "portrait", "game", "final", "studies")
+game = stage in ("game", "uniform-game")
+if wardrobe:
+    import shutil
+
+    (OUT / "v6").mkdir(exist_ok=True)
+    for path in OUT.glob("*.png"):
+        if path.stem.split("_")[0] in ("eye", "hair", "face"):
+            shutil.copyfile(path, OUT / "v6" / path.name)
+    OUT = OUT / "v6"
+    if not (OUT / "trim_orm.png").is_file():
+        raise FileNotFoundError("Run python3 tools/blender/hero_maps.py uniform first")
 R = random.Random(42873)
 rand = R.uniform
 prefix = "mixamorig:"
@@ -69,17 +84,6 @@ def surface(name, base=(1, 1, 1), rough=0.65, pbr=False):
         bs.inputs["Subsurface Scale"].default_value = 0.004
     if name in ("shirt", "pants"):
         bs.inputs["Sheen Weight"].default_value = 0.13
-    if name == "trim":
-        twill = tree.nodes.new("ShaderNodeTexNoise")
-        twill.inputs["Scale"].default_value = 206
-        bump = tree.nodes.new("ShaderNodeBump")
-        bump.inputs["Strength"].default_value = 0.29
-        bump.inputs["Distance"].default_value = 0.0006
-        tree.links.new(twill.outputs["Fac"], bump.inputs["Height"])
-        tree.links.new(bump.outputs["Normal"], bs.inputs["Normal"])
-    if name == "hair":
-        bs.inputs["Anisotropic"].default_value = 0.13
-        bs.inputs["Specular IOR Level"].default_value = 0.245
     if pbr or name == "eye":
         for i, k in enumerate(["color", "normal", "orm"] if pbr else ["color"]):
             n = tree.nodes.new("ShaderNodeTexImage")
@@ -101,6 +105,20 @@ def surface(name, base=(1, 1, 1), rough=0.65, pbr=False):
                 tree.links.new(n.outputs[0], sep.inputs[0])
                 tree.links.new(sep.outputs[1], bs.inputs["Roughness"])
                 tree.links.new(sep.outputs[2], bs.inputs["Metallic"])
+    if wardrobe and not game and name in ("shirt", "trim", "pants"):
+        # Preserve the baked normal and superimpose a sub-millimetre nap.
+        coord = tree.nodes.new("ShaderNodeTexCoord")
+        detail = tree.nodes.new("ShaderNodeTexNoise")
+        detail.inputs["Scale"].default_value = 1040 if name != "trim" else 470
+        detail.inputs["Detail"].default_value = 2
+        tree.links.new(coord.outputs["UV"], detail.inputs["Vector"])
+        bump = tree.nodes.new("ShaderNodeBump")
+        bump.inputs["Strength"].default_value = 0.26
+        bump.inputs["Distance"].default_value = 0.00048
+        tree.links.new(detail.outputs[0], bump.inputs["Height"])
+        tree.links.new(nm.outputs[0], bump.inputs["Normal"])
+        tree.links.new(bump.outputs[0], bs.inputs["Normal"])
+        bs.inputs["Sheen Weight"].default_value = 0.16
     return m
 
 
@@ -163,6 +181,9 @@ def frame():
         if any(s in b.name for s in ("Shoulder", "Arm", "Hand")):
             b.head.x = spread(b.head.x)
             b.tail.x = spread(b.tail.x)
+    if wardrobe:
+        workshirt.leg_rest(bones)
+        workshirt.shoulder_rest(bones)
     # These extra joints inherit the pelvis pose. Each controls a short
     # arc of the hem; the gameplay solver supplies a translation only.
     for i in range(12):
@@ -207,7 +228,14 @@ def extend_openings(ob, neck):
                 continue
             x, y, z = v.co
             if neck:
-                v.co = (x * (1.0 + 0.035 * step), 0.05 + (y - 0.05) * 1.12, z - 0.021)
+                # The opening needs extra depth at the throat. At the nape
+                # the same flare pokes through the yoke during a head turn.
+                depth = 1.12
+                if wardrobe:
+                    depth -= 0.27 * ease((y - 0.066) / 0.04)
+                elif game:
+                    depth -= (0.14 + 0.03 * step) * ease((y - 0.05) / 0.048)
+                v.co = (x * (1.0 + 0.035 * step), 0.05 + (y - 0.05) * depth, z - 0.021)
                 v[deform].clear()
                 w = 0.25 * (step + 1)
                 v[deform][neck_i] = 1 - w
@@ -230,13 +258,73 @@ def extend_openings(ob, neck):
     if neck:
         lower = [v for v in bm.verts if v.co.z < 1.49]
         for _ in range(4):
-            bmesh.ops.smooth_vert(bm, verts=lower, factor=0.48, use_axis_x=True, use_axis_y=True, use_axis_z=False)
+            bmesh.ops.smooth_vert(
+                bm, verts=lower, factor=0.48, use_axis_x=True, use_axis_y=True, use_axis_z=False
+            )
     bm.to_mesh(ob.data)
     bm.free()
     ob.data.update()
 
 
+class Anatomy:
+    """Transfer proportions from Blender Studio while retaining the bound UV topology."""
+
+    def __init__(self):
+        source = ROOT / "assets/characters/BlenderStudio/human_base_meshes_bundle.blend"
+        with bpy.data.libraries.load(str(source)) as (_, dst):
+            dst.objects = ["GEO-body_male_realistic"]
+        obj = dst.objects[0]
+        m = obj.data
+        self.tree = BVHTree.FromPolygons([v.co for v in m.vertices], [f.vertices[:] for f in m.polygons])
+        bpy.data.objects.remove(obj, do_unlink=True)
+
+    def face(self, x, y, z):
+        # Register the nose and orbits, then fit the cheeks, jaw and forehead
+        # by depth. Leave eyelids and the lip closure on the animation base.
+        if y > 0 or abs(x) > 0.069 or z < 1.53 or z > 1.707:
+            return y
+        sx, sz = x * 0.94, 1.574 + (z - 1.634) * 0.96
+        hit = self.tree.ray_cast((sx, -0.30, sz), (0, 1, 0))[0]
+        if hit is None:
+            return y
+        orbit = gauss((abs(x) - 0.034) / 0.024) * gauss((z - 1.634) / 0.013)
+        mouth = gauss(x / 0.033) * gauss((z - 1.565) / 0.009)
+        influence = (
+            0.54
+            * ease(-y / 0.038)
+            * ease((0.069 - abs(x)) / 0.015)
+            * ease((z - 1.53) / 0.018)
+            * ease((1.707 - z) / 0.023)
+        )
+        delta = max(-0.014, min(0.014, hit.y + 0.075 - y))
+        return y + influence * delta * (1 - orbit) * (1 - mouth)
+
+    def arm(self, v, t, side):
+        # Compare radial sections along the oblique elbow-to-wrist axes.
+        # The donor pose has a steeper forearm and different wrist roll.
+        k = 0.78 * ease((t - 0.01) / 0.25) * ease((0.92 - t) / 0.22)
+        if not k:
+            return
+        source = Vector((0.284 + 0.089 * t, 0.003 - 0.071 * t, 1.092 - 0.215 * t))
+        axis = Vector((0.089, -0.071, -0.215)).normalized()
+        base = Vector((0.356 + 0.173 * t, 0.074 - 0.041 * t, 1.219 - 0.159 * t))
+        local = v.co.copy()
+        local.x = abs(local.x)
+        radius = local - base
+        if radius.length < 1e-4:
+            return
+        direction = Vector((0.173, -0.041, -0.159)).rotation_difference(axis) @ radius.normalized()
+        hit = self.tree.ray_cast(source, direction, 0.09)[0]
+        if hit is None:
+            return
+        scale = min(1.22, max(0.90, 1.145 * (hit - source).length / radius.length))
+        local += radius * k * (scale - 1)
+        local.x *= side
+        v.co = local
+
+
 def sculpt():
+    anatomy = Anatomy()
     # Retain a little tension in the brows and upper eyelids before baking.
     for key, w in [
         ("Eyebrows_Frown_Left", 0.32),
@@ -253,6 +341,7 @@ def sculpt():
         v.co = p
     delete_faces(head, lambda f: f.material_index != 0)
     setup(head, "face", surface("face", pbr=True))
+    rest = [v.co.copy() for v in head.data.vertices]
     for v in head.data.vertices:
         x, y, z = v.co
         a = abs(x)
@@ -261,10 +350,19 @@ def sculpt():
         neck = ease((1.544 - z) / 0.053)
         brow = gauss((z - 1.654) / 0.01) * gauss((a - 0.027) / 0.035) * front
         nose = gauss(a / 0.016) * gauss((z - 1.594) / 0.02) * front
-        x *= 1 + 0.13 * jaw + 0.055 * gauss((z - 1.585) / 0.026) + 0.19 * neck + 0.032 * gauss((z - 1.66) / 0.053)
+        x *= (
+            1
+            + 0.158 * jaw
+            + 0.055 * gauss((z - 1.585) / 0.026)
+            + 0.19 * neck
+            + 0.032 * gauss((z - 1.66) / 0.053)
+        )
         y += -0.008 * brow - 0.006 * nose - 0.009 * jaw * front + 0.002 * gauss((z - 1.565) / 0.009) * front
         y += (y - 0.042) * 0.14 * neck
-        z += -0.011 * gauss((z - 1.529) / 0.025) * front - 0.002 * brow
+        z += -0.007 * gauss((z - 1.529) / 0.025) * front - 0.002 * brow
+        y = anatomy.face(x, y, z)
+        y += 0.0025 * gauss((a - 0.044) / 0.019) * gauss((z - 1.58) / 0.021) * front
+        x += 0.0014 * gauss((z - 1.6) / 0.03) * gauss(a / 0.012) * front
         v.co = x, y, z
         w = ease((z - 1.486) / 0.043)
         assign(head, v.index, {prefix + "Head": w, prefix + "Neck": 1 - w})
@@ -293,7 +391,11 @@ def sculpt():
         if along < 0.043:
             center = Vector((sign(x) * (0.356 + 0.64 * along), 0.074, 1.219 - 0.768 * along))
             v.co = v.co.lerp(center, 0.21 * ease((0.043 - along) / 0.042))
+        anatomy.arm(v, t, sign(x))
     extend_openings(body, False)
+    if wardrobe:
+        workshirt.anatomy(body, head)
+    return rest
 
 
 def eyes():
@@ -333,13 +435,16 @@ def uniform():
         x += (spread(x) - x) * (0.58 + 0.42 * chest)
         y = 0.05 + (y - 0.05) * (1 + 0.115 * chest)
         front = ease((0.052 - y) / 0.071)
-        y -= front * 0.037 * gauss((z - 1.385) / 0.087) * gauss(a / 0.166)
-        y += 0.014 * front * gauss((z - 1.265) / 0.06) * gauss((a - 0.083) / 0.048)
+        y -= front * (0.023 if wardrobe else 0.035) * gauss((z - 1.385) / 0.087) * gauss(a / 0.166)
+        y += (0.006 if wardrobe else 0.014) * front * gauss((z - 1.265) / 0.06) * gauss((a - 0.083) / 0.048)
         # Long folds radiate from the underarm. Short compression folds at the belt.
         low = gauss((z - 1.073) / 0.099)
         seams = gauss((a - 0.14) / 0.059) * gauss((z - 1.328) / 0.122)
         wave = 0.0052 * sin(98 * z + 15 * x + 1.1 * sin(21 * x)) + 0.0027 * sin(158 * z - 38 * x)
-        y += sign(y - 0.05) * (low * wave + seams * 0.0024 * sin(95 * a + 42 * z))
+        folds = (
+            workshirt.compression(x, y, z) if wardrobe else low * wave + seams * 0.0024 * sin(95 * a + 42 * z)
+        )
+        y += sign(y - 0.05) * folds
         y += 0.0017 * sin(112 * x + 12 * z) * chest * gauss((z - 1.375) / 0.18)
         z += 0.0064 * low * sin(x * 21 + 1) + 0.003 * sin(x * 37) * gauss((z - 0.97) / 0.046)
         # Ease the bottom of the sleeves over the exposed arms.
@@ -348,7 +453,7 @@ def uniform():
         x += sign(x) * (0.013 + 0.16 * above) * cuff
         z += (-0.014 + 0.13 * above) * cuff
         y += 0.13 * cuff * (y - 0.074)
-        v.co = x, y, z
+        v.co = workshirt.ease_sleeve(x, y, z) if wardrobe else (x, y, z)
         if z < 1.065:
             # Replace the lowest band with two neighbouring controls.
             alpha = ease((1.065 - z) / 0.09)
@@ -361,7 +466,27 @@ def uniform():
             for g in list(v.groups):
                 shirt.vertex_groups[g.group].remove([v.index])
             assign(shirt, v.index, vals)
-    shirt.data.update()
+    if wardrobe:
+        workshirt.yoke(shirt)
+        shirt.data.update()
+    else:
+        # Continue the collar inside the garment. It needs its own inner
+        # surface because the game culls the reverse face of the outer shirt.
+        bm = bmesh.new()
+        bm.from_mesh(shirt.data)
+        edges = [
+            e for e in bm.edges if e.is_boundary and all(v.co.z > 1.44 and abs(v.co.x) < 0.107 for v in e.verts)
+        ]
+        for scale, drop in [(0.98, 0.006), (0.78, 0.018), (0.38, 0.033)]:
+            geom = bmesh.ops.extrude_edge_only(bm, edges=edges)["geom"]
+            edges = [e for e in geom if isinstance(e, bmesh.types.BMEdge)]
+            for v in geom:
+                if isinstance(v, bmesh.types.BMVert):
+                    x, y, z = v.co
+                    v.co = (x * scale, 0.054 + (y - 0.054) * scale, z - drop)
+        bm.to_mesh(shirt.data)
+        bm.free()
+        shirt.data.update()
     setup(pants, "pants", surface("pants", pbr=True))
     for v in pants.data.vertices:
         x, y, z = v.co
@@ -378,74 +503,14 @@ def uniform():
         z -= 0.046 * ease((0.38 - z) / 0.24)
         v.co = x, y, z
     pants.data.update()
-
-
-def hair():
-    # Sample the actual head triangles. Tapered swept locks keep a readable
-    # silhouette without relying on alpha sorting or an engine hair shader.
-    vs, fs = [], []
-    m = head.data
-    m.calc_loop_triangles()
-
-    def lock(p, n, d, length, h, width):
-        d = (d - n * d.dot(n)).normalized()
-        side = d.cross(n).normalized()
-        k = len(vs)
-        for i, (t, w) in enumerate(((0, 0.7), (0.36, 1), (0.76, 0.6), (1, 0.025))):
-            c = p + n * (h * (0.7 * t + 0.48 * sin(t * pi)) - 0.0014) + d * length * t
-            vs.extend([c - side * (width * w), c + n * (width * 0.54 * w), c + side * (width * w)])
-            if i:
-                j = k + i * 3
-                for a, b in ((0, 1), (1, 2), (2, 0)):
-                    fs.append((j - 3 + a, j - 3 + b, j + b, j + a))
-
-    for tri in m.loop_triangles:
-        verts = [m.vertices[i] for i in tri.vertices]
-        if max(v.co.z for v in verts) < 1.515:
-            continue
-        area = tri.area * (38500 if game else 230000)
-        for _ in range(int(area + rand(0, 1))):
-            u = math.sqrt(R.random())
-            b = rand(0, u)
-            w = (1 - u, u - b, b)
-            p = sum((v.co * t for v, t in zip(verts, w)), Vector())
-            n = sum((v.normal * t for v, t in zip(verts, w)), Vector()).normalized()
-            x, y, z = p
-            a = abs(x)
-            line = (
-                1.691
-                - 0.039 * ease((a - 0.038) / 0.038)
-                - 0.105 * ease((y + 0.012) / 0.103)
-                + 0.002 * sin(x * 147)
-            )
-            if z > line + rand(-0.004, 0.002) and not (a > 0.074 and z < 1.644):
-                top = ease((z - 1.653) / 0.071)
-                length = (0.008 + 0.033 * top) * rand(0.65, 1.3)
-                direction = Vector(
-                    (-0.53 * top + rand(-0.28, 0.28), 0.85 + rand(-0.25, 0.3), -1 + 2.1 * top + rand(-0.27, 0.25))
-                )
-                h = (0.002 + 0.013 * top) * rand(0.5, 1.26)
-                lock(p, n, direction, length, h, (0.0043 if game else 0.00145) * rand(0.55, 1.25))
-            elif not game and (
-                y < -0.005
-                and z < 1.545 + 0.067 * ease((a - 0.022) / 0.053)
-                and a < 0.082
-                and n.y < 0.65
-                and z > 1.509
-            ):
-                lock(
-                    p,
-                    n,
-                    Vector((-0.23 * sign(x), 0.13, -1)),
-                    rand(0.002, 0.005),
-                    rand(0.001, 0.0024),
-                    rand(0.00021, 0.00055),
-                )
-    ob = mesh("hair", vs, fs, surface("hair", (0.017, 0.009, 0.0055), 0.665))
-    ob.vertex_groups.new(name=prefix + "Head").add(list(range(len(vs))), 1, "REPLACE")
+    if wardrobe:
+        workshirt.trousers(pants)
 
 
 def shoes():
+    if wardrobe:
+        workshirt.slip_ons(mesh, surface("shoes", (0.024, 0.022, 0.019), 0.68), assign)
+        return
     vs, fs = [], []
     owners = []
     for side in (-1, 1):
@@ -497,9 +562,11 @@ def fitting():
     faces = [t.vertices[:] for t in m.loop_triangles]
     tree = BVHTree.FromPolygons([v.co for v in m.vertices], faces, all_triangles=True)
 
-    def pin(x, z, d):
-        p, n, idx, _ = tree.ray_cast((x, -0.42, z), (0, 1, 0))
+    def pin(x, z, d, optional=False):
+        p, _n, idx, _ = tree.ray_cast((x, -0.42, z), (0, 1, 0))
         if p is None:
+            if optional:
+                return None
             raise ValueError((x, z))
         tri = [m.vertices[i] for i in faces[idx]]
         a, b, c = [v.co - p for v in tri]
@@ -511,38 +578,50 @@ def fitting():
                 weights[name] = weights.get(name, 0) + w * g.weight / sum(areas)
         return p + Vector((0, -d, 0)), weights
 
-    vs, ws, fs = [], [], []
-    for i in range(72):
-        z = 1.014 + 0.438 * i / 71
-        for j, x in enumerate((-0.014, -0.012, -0.008, 0.008, 0.012, 0.014)):
-            p, w = pin(x, z, [0.00025, 0.003, 0.0034, 0.0034, 0.003, 0.00025][j])
-            k = len(vs)
-            vs.append(p)
-            ws.append(w)
-            if i and j:
-                fs.append((k - 7, k - 6, k, k - 1))
-    for side in (-1, 1):
-        # Folded points of the collar.
-        start = len(vs)
-        for i in range(13):
-            t = i / 12
-            for j in range(10):
-                s = j / 9
-                x = side * ((1 - t) * (0.007 + 0.082 * s) + t * (0.043 + 0.042 * s))
-                z = (1 - t) * (1.449 + 0.026 * s) + t * (1.378 + 0.07 * s)
-                p, w = pin(x, z, 0.004 + 0.018 * sin(pi * s) * (0.7 + 0.3 * t) + 0.004 * t)
+    vs, ws, fs, seams = [], [], [], []
+    if wardrobe:
+        workshirt.open_collar(pin, vs, ws, fs, seams)
+    else:
+        for i in range(72):
+            z = 1.014 + 0.438 * i / 71
+            for j, x in enumerate((-0.014, -0.012, -0.008, 0.008, 0.012, 0.014)):
+                p, w = pin(x, z, [0.00025, 0.003, 0.0034, 0.0034, 0.003, 0.00025][j])
                 k = len(vs)
                 vs.append(p)
                 ws.append(w)
+                seams.append((0.012 + j * 0.976 / 5, 0.01 + 0.98 * i / 71))
                 if i and j:
-                    f = (k - 11, k - 10, k, k - 1)
-                    fs.append(f if side < 0 else tuple(reversed(f)))
-    collar = mesh("trim", vs, fs, surface("trim", (0.31, 0.042, 0.009), 0.81))
+                    fs.append((k - 7, k - 6, k, k - 1))
+        for side in (-1, 1):
+            # Folded points of the collar.
+            start = len(vs)
+            for i in range(13):
+                t = i / 12
+                for j in range(10):
+                    s = j / 9
+                    x = side * ((1 - t) * (0.007 + 0.082 * s) + t * (0.043 + 0.042 * s))
+                    z = (1 - t) * (1.449 + 0.026 * s) + t * (1.390 + 0.054 * s)
+                    p, w = pin(x, z, 0.0025 + 0.009 * sin(pi * s) * (0.8 - 0.4 * t) + 0.0006 * t)
+                    k = len(vs)
+                    vs.append(p)
+                    ws.append(w)
+                    seams.append((0.012 + 0.976 * s, 0.99 - 0.98 * t))
+                    if i and j:
+                        f = (k - 11, k - 10, k, k - 1)
+                        fs.append(f if side < 0 else tuple(reversed(f)))
+    collar = mesh("trim", vs, fs, surface("trim", pbr=True))
+    uv = collar.data.uv_layers.new()
+    for loop in collar.data.loops:
+        uv.data[loop.index].uv = seams[loop.vertex_index]
     for i, v in enumerate(ws):
         assign(collar, i, v)
+    if wardrobe:
+        workshirt.thickness(collar)
+        workshirt.open_shirt(shirt)
     vs, ws, fs = [], [], []
     for i in range(6):
-        p, w = pin(0.001, 1.065 + i * 0.068, 0.003)
+        z = 1.034 + i * 0.065 if wardrobe else 1.065 + i * 0.068
+        p, w = pin(0.001, z, 0.004 if wardrobe else 0.003)
         for j, (r, d) in enumerate(((0.005, 0), (0.005, 0.0017), (0.004, 0.0023), (0.002, 0.0026))):
             start = len(vs)
             for k in range(16):
@@ -583,20 +662,25 @@ def validate():
 
 def build():
     frame()
-    sculpt()
+    rest = sculpt()
     eyes()
     uniform()
     shoes()
     fitting()
-    hair()
+    if game:
+        groom.cards(head, rest, mesh, surface("hair"))
+    elif stage != "fitting":
+        groom.strands(head, rest, rig)
+        if wardrobe:
+            groom.forearms(body, rig)
     validate()
 
 
 def shoot():
     scene.render.engine = "CYCLES"
-    scene.cycles.samples = 5
+    scene.cycles.samples = 20
     scene.cycles.max_bounces = 3
-    scene.cycles.use_denoising = True
+    scene.cycles.use_denoising = False
     scene.render.resolution_x = 684
     scene.render.resolution_y = 824
     scene.render.resolution_percentage = 100
@@ -619,10 +703,21 @@ def shoot():
     bpy.ops.object.camera_add()
     scene.camera = c = bpy.context.object
     c.data.lens = 63
-    for e, target, tag in [
-        ((0.59, -0.868, 1.617), (0, 0, 1.49), "upper"),
+    views = [
+        ((0.47, -0.604, 1.626), (0, 0, 1.583), "upper"),
         ((1.14, -3.14, 1.29), (0, 0, 0.86), "full"),
-    ]:
+    ]
+    if stage == "fitting":
+        scene.cycles.samples = 6
+        scene.cycles.use_denoising = True
+        scene.render.resolution_x = 760
+        scene.render.resolution_y = 610
+        views = [
+            ((0.24, -1.17, 1.55), (0, 0, 1.325), "neckline"),
+            ((0.51, -2.15, 1.64), (0, 0, 1.297), "tailored"),
+            ((-0.34, 0.98, 1.61), (0, 0.055, 1.42), "yoke"),
+        ]
+    for e, target, tag in views:
         c.location = e
         c.rotation_euler = (Vector(target) - c.location).to_track_quat("-Z", "Y").to_euler()
         scene.render.filepath = str(QA / (tag + ".png"))
@@ -638,7 +733,9 @@ def portrait():
     def turn(name, axis, angle):
         b = rig.pose.bones[prefix + name]
         rot = Quaternion(axis, angle)
-        b.matrix = Matrix.Translation(b.head) @ rot.to_matrix().to_4x4() @ Matrix.Translation(-b.head) @ b.matrix
+        b.matrix = (
+            Matrix.Translation(b.head) @ rot.to_matrix().to_4x4() @ Matrix.Translation(-b.head) @ b.matrix
+        )
         bpy.context.view_layer.update()
 
     def aim(name, dir):
@@ -646,18 +743,22 @@ def portrait():
         q = (b.tail - b.head).rotation_difference(Vector(dir))
         turn(name, q.axis, q.angle)
 
-    turn("Spine", (1, 0, 0), 0.295)
-    turn("Spine1", (1, 0, 0), 0.087)
-    turn("Spine2", (0, 0, 1), 0.15)
-    turn("Neck", (1, 0, 0), -0.20)
-    turn("Neck", (0, 0, 1), 0.168)
-    turn("Head", (0, 0, 1), 0.428)
-    turn("Head", (1, 0, 0), -0.06)
-    for sign, side in [(-1, "Right"), (1, "Left")]:
-        aim(side + "UpLeg", (0.38 * sign, -1, -0.09))
-        aim(side + "Leg", (0.04 * sign, -0.15, -1))
-        aim(side + "Arm", (0.34 * sign, -0.7, -1))
-        aim(side + "ForeArm", (-0.42 * sign, -1, -0.55))
+    if wardrobe:
+        workshirt.seated(aim, turn, rig)
+        workshirt.bunk()
+    else:
+        turn("Spine", (1, 0, 0), 0.34)
+        turn("Spine1", (1, 0, 0), 0.087)
+        turn("Spine2", (0, 0, 1), 0.15)
+        turn("Neck", (1, 0, 0), -0.20)
+        turn("Neck", (0, 0, 1), 0.168)
+        turn("Head", (0, 0, 1), 0.428)
+        turn("Head", (1, 0, 0), -0.06)
+        for sign, side in [(-1, "Right"), (1, "Left")]:
+            aim(side + "UpLeg", (0.38 * sign, -1, -0.09))
+            aim(side + "Leg", (0.04 * sign, -0.15, -1))
+            aim(side + "Arm", (0.34 * sign, -0.7, -1))
+            aim(side + "ForeArm", (-0.42 * sign, -1, -0.55))
     # Share the authored set, lights remain independent for portrait work.
     with bpy.data.libraries.load(str(ROOT / "assets/custom/cell_window/cell_window.blend")) as (src, dst):
         dst.collections = [s for s in src.collections if s.startswith(("01 |", "02 |", "03 |", "04 |"))]
@@ -682,43 +783,85 @@ def portrait():
         target = Vector((0, -0.12, 1.5)) if size else Vector()
         bpy.ops.object.light_add(type="AREA" if size else "SUN", location=loc)
         l = bpy.context.object
-        l.data.energy = power
+        l.data.energy = power * (1.24 if wardrobe and size else 1)
         l.data.color = color
         if size:
             l.data.size = size
         else:
             l.data.angle = 0.023
         l.rotation_euler = (target - l.location).to_track_quat("-Z", "Y").to_euler()
-    bpy.ops.object.camera_add(location=(-0.032, -1.46, 1.552))
-    scene.camera = c = bpy.context.object
-    c.data.lens = 58
-    c.rotation_euler = (Vector((0.114, -0.13, 1.512)) - c.location).to_track_quat("-Z", "Y").to_euler()
-    c.data.dof.use_dof = True
-    c.data.dof.focus_distance = (
-        c.location
-        - (
-            rig.pose.bones[prefix + "Head"].matrix
-            @ rig.data.bones[prefix + "Head"].matrix_local.inverted()
-            @ Vector((-0.0344, -0.059, 1.634))
-        )
-    ).length
-    c.data.dof.aperture_fstop = 5.0
-    final = stage == "final"
+    # Camera positions are relative to the posed head, with an eye focus
+    # plane that remains valid for both the close-up and the profile.
+    bone = rig.pose.bones[prefix + "Head"].matrix @ rig.data.bones[prefix + "Head"].matrix_local.inverted()
+    eye = bone @ Vector((-0.034, -0.060, 1.634))
+    center = bone @ Vector((0, 0.017, 1.609))
+
+    def camera(name, az, dist, up, dx, dz, lens):
+        direction = Vector((sin(az), -cos(az), 0))
+        target = center + Vector((cos(az) * dx, sin(az) * dx, dz))
+        bpy.ops.object.camera_add(location=center + direction * dist + Vector((0, 0, up)))
+        cam = bpy.context.object
+        cam.name = name
+        cam.data.lens = lens
+        cam.rotation_euler = (target - cam.location).to_track_quat("-Z", "Y").to_euler()
+        cam.data.dof.use_dof = True
+        cam.data.dof.focus_distance = (eye - cam.location).dot((target - cam.location).normalized())
+        cam.data.dof.aperture_fstop = 7.2
+        return cam
+
+    front = camera("Head • portrait", 0.56, 0.946, 0.013, 0.015, -0.032, 78)
+    profile = camera("Head • profile", -0.79, 0.973, 0.014, 0.026, -0.023, 83)
+    cine = camera("Dawn • 55 mm", -0.446, 1.292, -0.026, 0.121, -0.093, 55)
     scene.render.engine = "CYCLES"
-    scene.cycles.samples = 14 if final else 9
-    scene.cycles.max_bounces = 3
+    scene.cycles.max_bounces = 4
     scene.cycles.use_denoising = True
-    scene.render.resolution_x = 1440
-    scene.render.resolution_y = 900
-    scene.render.resolution_percentage = 100 if final else 50
+    scene.cycles.adaptive_threshold = 0.023
     scene.view_settings.look = "AgX - Medium High Contrast"
-    (ROOT / "arts/renders").mkdir(parents=True, exist_ok=True)
-    scene.render.filepath = str(ROOT / "arts/renders/hero_final.png" if final else QA / "portrait.png")
-    if final:
-        bpy.context.preferences.filepaths.save_version = 0
-        bpy.ops.file.pack_all()
-        bpy.ops.wm.save_as_mainfile(filepath=str(OUT / "hero.blend"))
-    bpy.ops.render.render(write_still=True)
+    render_dir = ROOT / "arts/renders"
+    render_dir.mkdir(parents=True, exist_ok=True)
+
+    def shot(cam, name, width, height, samples, save=False):
+        scene.camera = cam
+        scene.render.resolution_x = width
+        scene.render.resolution_y = height
+        scene.render.resolution_percentage = 100
+        scene.cycles.samples = samples
+        version = "v6" if wardrobe else "v5"
+        path = render_dir / f"Block09_{name}_{version}.png"
+        if stage == "portrait":
+            path = QA / "portrait.png"
+        if stage == "tailor":
+            path = QA / (name + ".png")
+        scene.render.filepath = str(path)
+        if save:
+            readme = bpy.data.texts.new("README • BLOCK 09")
+            readme.write(
+                "Block 09 | Inmate 42873\nPose the Mixamo rig in Pose Mode. The short crop, brows, chin and fine stubble are separate editable hair curves parented to the head.\nFor game export see tools/blender/README.md. The 12 Hem helpers are driven by TinyNeDO at runtime.\n"
+            )
+            bpy.context.preferences.filepaths.save_version = 0
+            bpy.ops.file.pack_all()
+            bpy.ops.wm.save_as_mainfile(filepath=str(OUT / f"Block09_Inmate_{version}.blend"))
+        if stage != "uniform-source":
+            bpy.ops.render.render(write_still=True)
+
+    if wardrobe:
+        main = camera("Block 09 • seated", -0.42, 2.12, -0.116, 0.03, -0.311, 60)
+        detail = camera("Fold • cotton", 0.25, 1.16, -0.035, 0.015, -0.249, 69)
+        main.data.dof.aperture_fstop = 12
+        detail.data.dof.aperture_fstop = 16
+        if stage == "tailor":
+            shot(main, "pose", 765, 740, 7)
+            shot(detail, "fold", 695, 525, 7)
+        else:
+            shot(main, "Uniform", 1360, 1300, 26, True)
+            shot(detail, "Collar", 1240, 890, 27)
+    elif stage == "final":
+        shot(cine, "Cinematic", 1440, 900, 32, True)
+    elif stage == "studies":
+        shot(front, "Portrait", 730, 850, 44)
+        shot(profile, "Profile", 730, 850, 38)
+    else:
+        shot(cine, "Review", 800, 500, 11)
 
 
 build()
@@ -737,7 +880,7 @@ if game:
         export_morph=False,
         export_skins=True,
     )
-elif stage in ("final", "portrait"):
+elif stage in ("final", "portrait", "studies", "tailor", "uniform", "uniform-source"):
     portrait()
 else:
     shoot()

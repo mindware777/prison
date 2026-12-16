@@ -141,7 +141,8 @@ impl<'a> Ui<'a> {
     /// Bottom-right control hints.
     pub fn key_hints(&mut self, hints: &[(&str, &str)], alpha: f32) {
         let a = (alpha.clamp(0.0, 1.0) * 255.0) as u8;
-        if a == 0 {
+        // Recordings play themselves: no controls to show.
+        if a == 0 || crate::video_on() {
             return;
         }
         let f = self.fonts;
@@ -230,6 +231,9 @@ impl<'a> Ui<'a> {
         let x = (self.dw() - w) * 0.5;
         self.rect(x - 16.0, 18.0, w + 32.0, 38.0, PANEL);
         self.text(f.medium, x, 21.0, 20.0, DIM, &label);
+        if crate::video_on() {
+            return;
+        }
         // Skip button (bottom-left).
         let txt = atlas::i18n::trf("scene.next", &[("n", &(index + 1)), ("count", &count)]);
         let tw = self.width(f.medium, 20.0, &txt);

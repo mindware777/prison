@@ -237,7 +237,11 @@ pub enum Skeleton {
 /// A character model plus how library motions map onto it.
 pub struct Rig {
     pub model: Model,
+    /// Simplified copies for the near and far tiers (same nodes: poses fit
+    /// all of them), finest first.
+    pub lod: Vec<Model>,
     retarget: Retarget,
+    gaze: [Option<usize>; 3],
     hem: Option<hem::Binding>,
     /// Uniform scale bringing the model to its intended height.
     pub scale: f32,
@@ -275,7 +279,11 @@ impl Rig {
         let size = model.size().y.max(0.01);
         let own = model.animations.iter().enumerate().map(|(i, a)| (a.name.clone(), i)).collect();
         let root = model.node(pairs[0].1);
-        Self { hem: None, scale: height / size, model, retarget, face, own, root }
+        let gaze = ["spine_03", "neck_01", "Head"].map(|role| {
+            pairs.iter().find(|(src, _)| *src == role).and_then(|(_, dst)| model.node(dst))
+        });
+        Self {
+            lod: Vec::new(), hem: None, gaze, scale: height / size, model, retarget, face, own, root }
     }
 
     pub fn own_clip(&self, name: &str) -> Option<usize> {
@@ -296,6 +304,8 @@ pub struct Character {
     pub yaw: f32,
     pub tint: [f32; 4],
     skinned: SkinnedInstance,
+    /// The rig's LOD models, skinned.
+    skinned_lod: Vec<SkinnedInstance>,
     cloth: hem::Cloth,
     pose: Pose,
     src: Pose,
@@ -311,12 +321,14 @@ impl Character {
     pub fn new(r: &mut Renderer, rigs: &[Rig], lib: &Library, rig: usize, pos: Vec3, yaw: f32, clip: Clip) -> Result<Self, String> {
         let model = &rigs[rig].model;
         let skinned = r.create_skinned(model).map_err(|e| e.to_string())?;
+        let skinned_lod = rigs[rig].lod.iter().map(|m| r.create_skinned(m).map_err(|e| e.to_string())).collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
             rig,
             pos,
             yaw,
             tint: [1.0; 4],
             skinned,
+            skinned_lod,
             cloth: hem::Cloth::new(),
             pose: Pose::new(model),
             src: Pose::new(&lib.skeleton),
@@ -396,6 +408,21 @@ impl Character {
         self.pose.update_world(model);
     }
 
+    /// Distribute an additive look across the upper torso, neck and head.
+    /// Apply pitch in the actor's +Z facing frame. The two skeletons do
+    /// not share local joint axes. Positive pitch lowers the chin.
+    pub fn look_offset(&mut self, rigs: &[Rig], yaw: f32, pitch: f32) {
+        let rig = &rigs[self.rig];
+        for (joint, (y, p)) in rig.gaze.into_iter().zip([(0.18, 0.62), (0.31, 0.22), (0.51, 0.16)]) {
+            let Some(i) = joint else { continue };
+            let Some(parent) = rig.model.nodes[i].parent else { continue };
+            let q = rig.face * self.pose.world[parent as usize].to_quat();
+            let turn = q.conjugate() * Quat::from_rotation_y(yaw * y) * Quat::from_rotation_x(pitch * p) * q;
+            self.pose.local[i].rotation = turn * self.pose.local[i].rotation;
+        }
+        self.pose.update_world(&rig.model);
+    }
+
     /// After animation, before submitting the skinned draw.
     pub fn update_cloth(&mut self, r: &mut Renderer, rigs: &[Rig], dt: f32) {
         let matrix = self.matrix(rigs);
@@ -413,10 +440,33 @@ impl Character {
         Some(self.matrix(rigs).transform_point3(self.pose.world[i].translation()))
     }
 
+    /// Draws by distance from the camera: the full model in close-up,
+    /// coarser copies further out ([`LOD_BEYOND`]), nothing beyond
+    /// [`HIDE_BEYOND`] (which also skips its skinning). Shadows only within
+    /// [`SHADOW_WITHIN`].
     pub fn draw(&mut self, r: &mut Renderer, rigs: &[Rig]) {
+        let cam = r.camera().position;
+        let d = (DVec3::new(self.pos.x as f64, self.pos.y as f64, self.pos.z as f64) - cam).length();
+        if d > HIDE_BEYOND {
+            return;
+        }
         let m = self.matrix(rigs);
-        let params = DrawParams { tint: self.tint, ..Default::default() };
-        if let Err(e) = r.draw_skinned(&rigs[self.rig].model, &mut self.skinned, &self.pose, DVec3::ZERO, m, params) {
+        let rig = &rigs[self.rig];
+        let lods = rig.lod.len().min(self.skinned_lod.len());
+        let tier = LOD_BEYOND.iter().take_while(|&&at| d > at).count().min(lods);
+        // The shadow comes from the coarsest copy (a proxy) when there is one.
+        let proxy = lods > 0 && tier < lods;
+        let params = DrawParams { tint: self.tint, cast_shadow: !proxy, shadow_distance: SHADOW_WITHIN, ..Default::default() };
+        let mut result = if tier == 0 {
+            r.draw_skinned(&rig.model, &mut self.skinned, &self.pose, DVec3::ZERO, m, params)
+        } else {
+            r.draw_skinned(&rig.lod[tier - 1], &mut self.skinned_lod[tier - 1], &self.pose, DVec3::ZERO, m, params)
+        };
+        if proxy && d <= SHADOW_WITHIN {
+            let shadow = DrawParams { shadow_only: true, shadow_distance: SHADOW_WITHIN, ..Default::default() };
+            result = result.and(r.draw_skinned(&rig.lod[lods - 1], &mut self.skinned_lod[lods - 1], &self.pose, DVec3::ZERO, m, shadow));
+        }
+        if let Err(e) = result {
             warn!("draw character: {e}");
         }
         let _ = &self.hidden;
@@ -442,6 +492,9 @@ impl Character {
 
     pub fn dispose(self, r: &mut Renderer) {
         r.destroy_skinned(self.skinned);
+        for lod in self.skinned_lod {
+            r.destroy_skinned(lod);
+        }
     }
 
     /// Facing direction on the ground plane.
@@ -488,6 +541,64 @@ pub fn inmate_texture(data: &mut ModelData, hue: [f32; 3]) {
     }
 }
 
+/// Distance tiers for characters (m from the camera): full detail in
+/// close-up, then each LOD in turn (clustered at `LOD_CELLS` of the
+/// model's size: 2.5% is 4–5 cm on a person, 5% about 9 cm).
+const LOD_BEYOND: [f32; 2] = [5.0, 15.0];
+const LOD_CELLS: [f32; 2] = [0.022, 0.05];
+const SHADOW_WITHIN: f32 = 20.0;
+const HIDE_BEYOND: f32 = 90.0;
+
+/// The LOD copies of a character model, finest first.
+pub fn lod_models(r: &mut Renderer, data: &ModelData, name: &str) -> Vec<Model> {
+    LOD_CELLS.iter().filter_map(|&k| lod_model(r, data, name, k)).collect()
+}
+
+fn lod_model(r: &mut Renderer, data: &ModelData, name: &str, cell: f32) -> Option<Model> {
+    let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+    for m in &data.meshes {
+        lo = lo.min(m.bounds_min);
+        hi = hi.max(m.bounds_max);
+    }
+    let e = hi - lo;
+    let size = e.x.max(e.y).max(e.z);
+    if !size.is_finite() || size <= 0.0 {
+        return None;
+    }
+    let lod = atlas::asset::simplify::model_lod(data, size * cell);
+    let (before, after) = (data.meshes.iter().map(|m| m.indices.len() / 3).sum::<usize>(), lod.meshes.iter().map(|m| m.indices.len() / 3).sum::<usize>());
+    match r.load_model(&lod, &format!("{name}_lod{cell}")) {
+        Ok(m) => {
+            info!("{name}: LOD {after} triangles (of {before})");
+            Some(m)
+        }
+        Err(e) => {
+            warn!("{name}: LOD: {e}");
+            None
+        }
+    }
+}
+
+/// Loads the Scavenger as an inmate in an orange jumpsuit, with its LOD.
+pub fn load_inmate_lod(r: &mut Renderer, a: &Assets, hue: [f32; 3], name: &str) -> Result<(Model, Vec<Model>), String> {
+    let mut data = a.model_data("fab/free_nomad/Scavenger.glb", CHARACTER_TEXTURES)?;
+    for n in &mut data.nodes {
+        if n.name.contains("backpack") {
+            n.meshes.clear();
+        }
+    }
+    inmate_texture(&mut data, hue);
+    let model = r.load_model(&data, name).map_err(|e| e.to_string())?;
+    Ok((model, lod_models(r, &data, name)))
+}
+
+pub fn load_guard_lod(r: &mut Renderer, a: &Assets) -> Result<(Model, Vec<Model>), String> {
+    let path = "fab/mall_cop_animated/source/mall_cop_sf.glb";
+    let data = a.model_data(path, CHARACTER_TEXTURES)?;
+    let model = r.load_model(&data, "mall_cop_sf.glb").map_err(|e| e.to_string())?;
+    Ok((model, lod_models(r, &data, "guard")))
+}
+
 /// Loads the Scavenger as an inmate in an orange jumpsuit.
 pub fn load_inmate(r: &mut Renderer, a: &Assets, hue: [f32; 3], name: &str) -> Result<Model, String> {
     let mut data = a.model_data("fab/free_nomad/Scavenger.glb", CHARACTER_TEXTURES)?;
@@ -501,6 +612,3 @@ pub fn load_inmate(r: &mut Renderer, a: &Assets, hue: [f32; 3], name: &str) -> R
     r.load_model(&data, name).map_err(|e| e.to_string())
 }
 
-pub fn load_guard(r: &mut Renderer, a: &Assets) -> Result<Model, String> {
-    a.model(r, "fab/mall_cop_animated/source/mall_cop_sf.glb", CHARACTER_TEXTURES)
-}

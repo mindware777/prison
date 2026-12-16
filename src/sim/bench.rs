@@ -13,8 +13,10 @@ pub fn run(args: &[String]) {
     let hours: f64 = args.first().and_then(|a| a.parse().ok()).unwrap_or(24.0);
     let blocks: usize = args.get(1).and_then(|a| a.parse().ok()).unwrap_or(8);
     let mut layout = Layout::prison();
-    layout.blocks = vec![BlockShape { cells_each_side: 12, tiers: 3 }; blocks];
-    layout.blocks.push(BlockShape { cells_each_side: 5, tiers: 2 });
+    if blocks != 8 {
+        layout.blocks = vec![BlockShape { cells_each_side: 12, tiers: 3, site: None }; blocks];
+        layout.blocks.push(BlockShape { cells_each_side: 5, tiers: 2, site: None });
+    }
     let t = Instant::now();
     let mut sim = Sim::prison(&layout, 1, Clock::at(1, hm(5, 0)));
     println!("built {} agents, {} places in {:.1} ms ({} think threads)", sim.agents.len(), sim.places.len(), t.elapsed().as_secs_f64() * 1e3, sim.threads);

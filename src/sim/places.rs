@@ -11,6 +11,7 @@ use atlas::i18n::{tr, trf};
 use atlas::math::{Vec2, Vec3};
 
 use crate::level::{CELL_D, HALL_D, HALL_X, PITCH, TIER};
+use crate::plan;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PlaceId(pub u16);
@@ -57,11 +58,14 @@ impl Place {
 }
 
 /// Size of a cell block: cells per side of the middle cell, tiers. Two rows
-/// face each other across the hall, like Block 09 in `level`.
+/// face each other across the hall, like Block 09 in `level`. `site`
+/// places it on the master plan (`plan::HOUSES`); without one it goes in a
+/// row to the west (benchmarks with more blocks).
 #[derive(Clone, Copy, Debug)]
 pub struct BlockShape {
     pub cells_each_side: i32,
     pub tiers: u8,
+    pub site: Option<plan::HouseSite>,
 }
 
 impl BlockShape {
@@ -78,10 +82,11 @@ pub struct Layout {
 }
 
 impl Layout {
-    /// Eight large blocks plus Block 09 (the one the level builds).
+    /// The cell houses of the master plan: eight large ones plus Block 09
+    /// (the one the level builds).
     pub fn prison() -> Self {
-        let mut blocks = vec![BlockShape { cells_each_side: 12, tiers: 3 }; 8];
-        blocks.push(BlockShape { cells_each_side: 5, tiers: 2 });
+        debug_assert!(plan::HOUSES.iter().enumerate().all(|(i, h)| h.number as usize == i + 1));
+        let blocks = plan::HOUSES.iter().map(|h| BlockShape { cells_each_side: h.cells_each_side, tiers: h.tiers, site: Some(*h) }).collect();
         Self { blocks }
     }
 
@@ -96,7 +101,10 @@ pub struct Places {
     /// the player's block).
     pub halls: Vec<PlaceId>,
     pub cells: Vec<Vec<PlaceId>>,
+    /// The south section of the main corridor (by Block 09 and the mess
+    /// hall); `spine` has all its sections, south to north.
     pub corridor: PlaceId,
+    pub spine: Vec<PlaceId>,
     pub mess: PlaceId,
     pub yard: PlaceId,
     pub workshop: PlaceId,
@@ -114,22 +122,31 @@ impl Places {
             list.push(Place { name, kind, block, center, half, links: Vec::new() });
             PlaceId(list.len() as u16 - 1)
         };
-        // Facilities north of the blocks along a corridor (z = 40).
-        // Coordinates match `areas` (mess hall and laundry east of Block 09,
-        // the yard south of it); the rest is off-stage.
-        let corridor = add(&mut list, tr("place.corridor").into(), Kind::Corridor, None, Vec3::new(18.5, 0.0, 21.0), Vec2::new(3.4, 21.0));
+        // The main corridor runs north from the yard, in sections between
+        // crash gates; houses and facilities open onto it (tools/building/plan.py).
+        let (sx0, sx1) = plan::SPINE_X;
+        let spine: Vec<PlaceId> = plan::SPINE_SECTIONS
+            .iter()
+            .map(|&(z0, z1)| add(&mut list, tr("place.corridor").into(), Kind::Corridor, None, Vec3::new((sx0 + sx1) * 0.5, 0.0, (z0 + z1) * 0.5), Vec2::new((sx1 - sx0) * 0.5, (z1 - z0) * 0.5)))
+            .collect();
+        let corridor = spine[0];
+        let site = |key: &str| {
+            let &(_, x, z, hx, hz) = plan::SITES.iter().find(|s| s.0 == key).expect("plan site");
+            (Vec3::new(x, 0.0, z), Vec2::new(hx, hz))
+        };
         let fac = [
-            ("place.mess", Kind::Mess, Vec3::new(36.0, 0.0, 7.0), Vec2::new(14.0, 9.0)),
-            ("place.yard", Kind::Yard, Vec3::new(0.0, -0.2, -13.0), Vec2::new(32.0, 8.8)),
-            ("place.workshop", Kind::Workshop, Vec3::new(80.0, 0.0, 10.0), Vec2::new(15.0, 10.0)),
-            ("place.laundry", Kind::Laundry, Vec3::new(30.0, 0.0, 27.0), Vec2::new(8.0, 7.0)),
-            ("place.showers", Kind::Showers, Vec3::new(60.0, 0.0, 32.0), Vec2::new(6.0, 5.0)),
-            ("place.infirmary", Kind::Infirmary, Vec3::new(60.0, 0.0, 45.0), Vec2::new(6.0, 5.0)),
-            ("place.security", Kind::Security, Vec3::new(75.0, 0.0, 45.0), Vec2::new(6.0, 5.0)),
-            ("place.staff", Kind::Staff, Vec3::new(95.0, 0.0, 40.0), Vec2::new(12.0, 12.0)),
+            ("place.mess", Kind::Mess, site("mess")),
+            // The main yard is the game's (src/areas.rs).
+            ("place.yard", Kind::Yard, (Vec3::new(0.0, -0.2, -13.0), Vec2::new(32.0, 8.8))),
+            ("place.workshop", Kind::Workshop, site("workshop")),
+            ("place.laundry", Kind::Laundry, site("laundry")),
+            ("place.showers", Kind::Showers, site("showers")),
+            ("place.infirmary", Kind::Infirmary, site("infirmary")),
+            ("place.security", Kind::Security, site("security")),
+            ("place.staff", Kind::Staff, site("staff")),
         ];
         let mut ids = Vec::new();
-        for (name, kind, center, half) in fac {
+        for (name, kind, (center, half)) in fac {
             ids.push(add(&mut list, tr(name).into(), kind, None, center, half));
         }
         let mut halls = Vec::new();
@@ -137,10 +154,12 @@ impl Places {
         let n = layout.blocks.len();
         for (b, shape) in layout.blocks.iter().enumerate() {
             let block = b as u8 + 1;
-            // The player's block at the origin, the others to the west.
-            let ox = (b as f32 - (n - 1) as f32) * 75.0;
-            let hall_x = HALL_X.max((shape.cells_each_side as f32 + 0.5) * PITCH);
-            let hall = add(&mut list, trf("place.hall", &[("block", &block)]), Kind::Hall, Some(block), Vec3::new(ox, 0.0, HALL_D * 0.5), Vec2::new(hall_x, HALL_D * 0.5));
+            // On the plan, or (no site) in a row west of the player's block.
+            let (ox, oz, hall_x) = match shape.site {
+                Some(h) => (h.cx, h.z0, h.hall_half_x),
+                None => ((b as f32 - (n - 1) as f32) * 75.0, 0.0, HALL_X.max((shape.cells_each_side as f32 + 0.5) * PITCH)),
+            };
+            let hall = add(&mut list, trf("place.hall", &[("block", &block)]), Kind::Hall, Some(block), Vec3::new(ox, 0.0, oz + HALL_D * 0.5), Vec2::new(hall_x, HALL_D * 0.5));
             halls.push(hall);
             let mut block_cells = Vec::new();
             // Player's cell (k = 0, ground tier, south row) first.
@@ -155,7 +174,7 @@ impl Places {
                 }
             }
             for (k, t, north) in order {
-                let z = if north { HALL_D + CELL_D * 0.5 } else { -CELL_D * 0.5 };
+                let z = oz + if north { HALL_D + CELL_D * 0.5 } else { -CELL_D * 0.5 };
                 let number = format!("{:02}", (k + shape.cells_each_side) * 2 + 1 + north as i32);
                 let name = trf("place.cell", &[("block", &block), ("tier", &(t + 1)), ("number", &number)]);
                 let c = add(&mut list, name, Kind::Cell, Some(block), Vec3::new(ox + k as f32 * PITCH, t as f32 * TIER, z), Vec2::new(PITCH * 0.45, CELL_D * 0.45));
@@ -168,6 +187,7 @@ impl Places {
             halls,
             cells,
             corridor,
+            spine: spine.clone(),
             mess: ids[0],
             yard: ids[1],
             workshop: ids[2],
@@ -177,7 +197,16 @@ impl Places {
             security: ids[6],
             staff: ids[7],
         };
-        // Edges: cell — hall (door), hall — corridor, corridor — facility.
+        // Edges: corridor sections in a chain, cell — hall (door), hall and
+        // facility — the corridor section they open onto.
+        for w in spine.windows(2) {
+            let d = places.dist(w[0], w[1]);
+            places.link(w[0], w[1], d);
+        }
+        let section = |places: &Places, p: PlaceId| {
+            let z = places.get(p).center.z;
+            *spine.iter().min_by(|a, b| (places.get(**a).center.z - z).abs().total_cmp(&(places.get(**b).center.z - z).abs())).expect("spine")
+        };
         for b in 0..places.halls.len() {
             let hall = places.halls[b];
             for i in 0..places.cells[b].len() {
@@ -185,12 +214,16 @@ impl Places {
                 let d = places.dist(c, hall).max(3.0);
                 places.link(c, hall, d);
             }
-            let d = places.dist(hall, corridor);
-            places.link(hall, corridor, d);
+            let s = if layout.blocks[b].site.is_some() { section(&places, hall) } else { corridor };
+            let d = places.dist(hall, s);
+            places.link(hall, s, d);
         }
         for id in ids {
-            let d = places.dist(id, corridor);
-            places.link(id, corridor, d);
+            // The yard and the facilities by Block 09 open onto the south
+            // section; the rest onto the nearest.
+            let s = section(&places, id);
+            let d = places.dist(id, s);
+            places.link(id, s, d);
         }
         places
     }
@@ -293,9 +326,18 @@ mod tests {
     fn routes_through_hall_and_corridor() {
         let layout = Layout::prison();
         let p = Places::build(&layout);
-        let cell = p.cells[0][7];
+        // Block 1 is at the north end: down the whole corridor.
+        let north = p.cells[0][7];
+        let cell = north;
         let r = p.route(cell, p.mess);
-        assert_eq!(r, vec![cell, p.halls[0], p.corridor, p.mess]);
+        let mut want = vec![cell, p.halls[0]];
+        want.extend(p.spine[..5].iter().rev());
+        want.push(p.mess);
+        assert_eq!(r, want);
+        // Block 8 opens onto the second section.
+        let near = p.cells[7][3];
+        assert_eq!(p.route(near, p.mess), vec![near, p.halls[7], p.spine[1], p.corridor, p.mess]);
+        assert_eq!(p.route(p.cells[8][0], p.yard), vec![p.cells[8][0], p.halls[8], p.corridor, p.yard]);
         assert_eq!(p.route(p.mess, p.mess), vec![p.mess]);
         assert!(p.adjacent(cell, p.halls[0]) && !p.adjacent(cell, p.mess));
     }

@@ -33,17 +33,24 @@ from tools.record_demo import (  # noqa: E402
 )
 
 
+def card_scenes() -> list[Scene]:
+    """A demo shaped like the recorder's plans: scene 1 played, 2-7 as
+    title cards, with four beats each."""
+    times = ["00:00", "01:00", "02:30", "04:00", "06:00", "08:00", "09:30"]
+    return [Scene(i, t, f"Scene {i + 1}", ("a", "b", "c", "d"), i == 0) for i, t in enumerate(times)]
+
+
 class SceneParsingTests(unittest.TestCase):
     def test_parse_scenes_reads_order_titles_beats_playable(self):
         scenes = parse_scenes(ROOT / "src/scenes/mod.rs")
         self.assertEqual([s.index for s in scenes], list(range(7)))
         self.assertEqual(scenes[0].time, "00:00")
-        self.assertEqual(scenes[0].title, "기상")
-        self.assertTrue(scenes[0].playable)
-        self.assertFalse(scenes[1].playable)
-        self.assertEqual(len(scenes[0].beats), 4)
-        self.assertEqual(len(scenes[1].beats), 4)
-        self.assertIn("침대 · 세면대 · 철창 문 · 창문 상호작용", scenes[0].beats)
+        # Titles are text keys, resolved through lang/en.lang.
+        self.assertEqual(scenes[0].title, "Wake-up")
+        self.assertEqual(scenes[1].title, "Daily Life")
+        # Every scene is playable now; none lists beats.
+        self.assertTrue(all(s.playable for s in scenes))
+        self.assertTrue(all(s.beats == () for s in scenes))
 
     def test_parse_scenes_rejects_missing_scene_entry(self):
         import tempfile
@@ -84,7 +91,7 @@ class SceneParsingTests(unittest.TestCase):
             p = Path(d) / "mod.rs"
             p.write_text(
                 'pub const SCENES: &[SceneInfo] = &[\n'
-                '    SceneInfo { time: "00:00", title: "A" },\n'
+                '    SceneInfo { time: "00:00" },\n'
                 '];\n',
                 encoding="utf-8",
             )
@@ -212,7 +219,7 @@ class CaptureHelperTests(unittest.TestCase):
 
 class RecordingPlanTests(unittest.TestCase):
     def test_build_plan_order_title_scenes_end(self):
-        scenes = parse_scenes(ROOT / "src/scenes/mod.rs")
+        scenes = card_scenes()
         plan = build_plan(scenes, 300.0)
         self.assertEqual(plan[0].kind, "title")
         self.assertEqual(plan[-1].kind, "end")
@@ -223,7 +230,7 @@ class RecordingPlanTests(unittest.TestCase):
         self.assertAlmostEqual(plan[0].raw_seconds, 6.5)
 
     def test_finalize_plan_redistributes_to_hit_target(self):
-        scenes = parse_scenes(ROOT / "src/scenes/mod.rs")
+        scenes = card_scenes()
         plan = build_plan(scenes, 300.0)
         playable = next(r for r in plan if r.kind == "scene" and r.scene_index == 0)
         measured = {str(playable.path): 55.0}
@@ -237,7 +244,7 @@ class RecordingPlanTests(unittest.TestCase):
         self.assertAlmostEqual(updated.final_seconds, 55.0)
 
     def test_finalize_plan_requires_measurement_for_playable_scene(self):
-        scenes = parse_scenes(ROOT / "src/scenes/mod.rs")
+        scenes = card_scenes()
         plan = build_plan(scenes, 300.0)
         with self.assertRaisesRegex(ValueError, "measurement"):
             finalize_plan(plan, {}, 300.0)
@@ -262,7 +269,7 @@ class RecordingPlanTests(unittest.TestCase):
         self.assertGreater(by_index[2].final_seconds, 0)
 
     def test_finalize_plan_uses_measured_card_duration(self):
-        scenes = parse_scenes(ROOT / "src/scenes/mod.rs")
+        scenes = card_scenes()
         plan = build_plan(scenes, 300.0)
         playable = next(r for r in plan if r.kind == "scene" and r.scene_index == 0)
         card = next(r for r in plan if r.kind == "scene" and r.scene_index == 1)
@@ -343,7 +350,7 @@ class RecordingPlanTests(unittest.TestCase):
             self.assertEqual(xvfb_events, ["enter", "exit"])
 
     def test_finalize_plan_compresses_slow_playable_capture_to_sim_time(self):
-        scenes = parse_scenes(ROOT / "src/scenes/mod.rs")
+        scenes = card_scenes()
         plan = build_plan(scenes, 300.0)
         playable = next(r for r in plan if r.kind == "scene" and r.scene_index == 0)
         playable.game_seconds = 50.0
@@ -356,7 +363,7 @@ class RecordingPlanTests(unittest.TestCase):
         self.assertAlmostEqual(sum(r.final_seconds for r in out), 300.0, places=6)
 
     def test_build_plan_errors_when_target_too_short(self):
-        scenes = parse_scenes(ROOT / "src/scenes/mod.rs")
+        scenes = card_scenes()
         with self.assertRaises(ValueError):
             build_plan(scenes, 10.0)
 
@@ -448,12 +455,12 @@ class FilmCraftAssemblyTests(unittest.TestCase):
 
     def test_build_filmcraft_commands_places_timeline_and_markers(self):
         recs = [
-            Recording("title", None, "타이틀", Path("t.mp4"), 6.5, 6.0, 100.0),
-            Recording("scene", 0, "기상", Path("s0.mp4"), 55.0, 55.0, 100.0),
+            Recording("title", None, "Title", Path("t.mp4"), 6.5, 6.0, 100.0),
+            Recording("scene", 0, "Wake-up", Path("s0.mp4"), 55.0, 55.0, 100.0),
             Recording(
                 "scene",
                 1,
-                "감옥의 일상",
+                "Daily Life",
                 Path("s1.mp4"),
                 5.0,
                 37.0,

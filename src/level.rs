@@ -3,10 +3,12 @@
 //! slabs) plus scanned/authored props.
 
 use atlas::math::{DVec3, Mat4, Quat, Vec2, Vec3};
-use atlas::render::{DrawParams, Light, MaterialDesc, MaterialId, Model, Renderer, StaticBatch, TextureId};
+use atlas::render::{DrawParams, Light, MaterialDesc, MaterialId, MeshId, Model, Renderer, StaticBatch, TextureId};
 use atlas::warn;
 
+use crate::arch::{Kit, WALL_TILE};
 use crate::assets::{Assets, PROP_TEXTURES};
+use crate::props::Props;
 use crate::geo::{Geo, flat};
 
 /// Cell interior (player's cell, k = 0).
@@ -65,6 +67,8 @@ pub struct Interactable {
 pub struct Level {
     pub batch: StaticBatch,
     pub yard: StaticBatch,
+    /// The rest of the prison (`compound`), empty without its GLB.
+    pub compound: StaticBatch,
     /// Door bars (moved each frame while it slides).
     pub door: Vec<(atlas::render::MeshId, MaterialId)>,
     pub colliders: Vec<Aabb>,
@@ -76,6 +80,8 @@ pub struct Level {
 }
 
 struct Mats {
+    /// The player's cell keeps its own look-developed walls.
+    cell_block: MaterialId,
     block: MaterialId,
     plaster: MaterialId,
     floor: MaterialId,
@@ -87,6 +93,10 @@ struct Mats {
     grate: MaterialId,
     yard: MaterialId,
     outer_wall: MaterialId,
+    /// Cell house exterior (as the compound's houses).
+    facade: MaterialId,
+    roof: MaterialId,
+    glass: MaterialId,
     lamp: MaterialId,
     lamp_warm: MaterialId,
     dark: MaterialId,
@@ -97,31 +107,32 @@ fn mat(r: &mut Renderer, color: [f32; 4], texture: Option<TextureId>) -> Materia
     r.create_material(&MaterialDesc { color, texture, unlit: false }).expect("material")
 }
 
-fn load_mats(r: &mut Renderer, a: &mut Assets) -> Mats {
+fn load_mats(r: &mut Renderer, a: &mut Assets, kit: &Kit) -> Mats {
     let mut tex = |name: &str, kind: &str| a.texture(r, &format!("polyhaven/textures/{name}/{name}_{kind}_4k.jpg"), PROP_TEXTURES);
     let block = tex("concrete_block_wall", "diff");
     let plaster = tex("peeling_painted_wall", "diff");
     let floor = tex("dirty_concrete", "diff");
-    let hall = tex("concrete_floor", "diff");
     let ceiling = tex("concrete", "diff");
     let metal = tex("painted_metal_shutter", "diff");
     let rust = tex("rusty_metal", "diff");
-    let grate = tex("metal_grate_rusty", "diff");
     let yard = tex("gravel_concrete", "diff");
-    let outer = tex("concrete", "diff");
     Mats {
         // Institutional off-white paint over block.
-        block: mat(r, [0.92, 0.9, 0.84, 1.0], block),
+        cell_block: mat(r, [0.92, 0.9, 0.84, 1.0], block),
+        block: kit.wall.mat,
         plaster: mat(r, [0.78, 0.82, 0.8, 1.0], plaster),
         floor: mat(r, [0.8, 0.78, 0.74, 1.0], floor),
-        hall_floor: mat(r, [0.7, 0.7, 0.68, 1.0], hall),
+        hall_floor: kit.floor.mat,
         ceiling: mat(r, [0.75, 0.75, 0.73, 1.0], ceiling),
-        metal: mat(r, [0.55, 0.6, 0.62, 1.0], metal),
+        metal: kit.steel.mat,
         bars: mat(r, [0.36, 0.4, 0.42, 1.0], metal),
         railing: mat(r, [0.6, 0.48, 0.2, 1.0], rust),
-        grate: mat(r, [0.7, 0.7, 0.7, 1.0], grate),
+        grate: kit.grate.mat,
         yard: mat(r, [0.85, 0.85, 0.82, 1.0], yard),
-        outer_wall: mat(r, [0.82, 0.8, 0.76, 1.0], outer),
+        outer_wall: kit.concrete.mat,
+        facade: kit.tinted_concrete(r, [0.86, 0.76, 0.62, 1.0]),
+        roof: kit.tinted_concrete(r, [0.42, 0.42, 0.42, 1.0]),
+        glass: kit.glass,
         lamp: r.create_material(&MaterialDesc { color: [5.0, 5.4, 5.6, 1.0], texture: None, unlit: true }).expect("material"),
         lamp_warm: r.create_material(&MaterialDesc { color: [6.0, 4.8, 3.2, 1.0], texture: None, unlit: true }).expect("material"),
         dark: mat(r, [0.05, 0.05, 0.05, 1.0], None),
@@ -148,9 +159,17 @@ fn room_shade(floor: f32, ceil: f32, x0: f32, x1: f32, z0: f32, z1: f32) -> impl
 struct Builder {
     authored_window: bool,
     geos: Vec<(MaterialId, bool, Geo)>,
+    /// Modelled props: shared mesh, material, transform, yard.
+    instances: Vec<(MeshId, MaterialId, Mat4, bool, crate::props::Range)>,
     colliders: Vec<Aabb>,
     /// Emitting scenery outside (always sunlit, beyond the shadow region).
     yard: bool,
+}
+
+impl crate::props::PropSink for Builder {
+    fn instance(&mut self, mesh: MeshId, material: MaterialId, matrix: Mat4, range: crate::props::Range) {
+        self.instances.push((mesh, material, matrix, self.yard, range));
+    }
 }
 
 impl Builder {
@@ -198,7 +217,7 @@ fn cell_shell(b: &mut Builder, m: &Mats, cx: f32, y0: f32, facing_north: bool, p
     b.geo(m.floor).cuboid(Vec3::new(cx - hw, y0 - 0.2, zlo), Vec3::new(cx + hw, y0, zhi), 2.0, 8, s);
     b.geo(m.ceiling).cuboid(Vec3::new(cx - hw, y0 + CELL_H, zlo), Vec3::new(cx + hw, y0 + CELL_H + 0.3, zhi), 2.0, 4, s);
     // Side walls (shared between neighbours; each cell emits its own inner faces).
-    let wall_mat = if player { m.block } else { m.plaster };
+    let wall_mat = if player { m.cell_block } else { m.plaster };
     b.geo(wall_mat).cuboid(Vec3::new(cx - hw - WALL, y0, zlo), Vec3::new(cx - hw, y0 + CELL_H, zhi), 1.6, 2, s);
     b.geo(wall_mat).cuboid(Vec3::new(cx + hw, y0, zlo), Vec3::new(cx + hw + WALL, y0 + CELL_H, zhi), 1.6, 1, s);
     // Back wall, with a high window in the player's cell.
@@ -291,10 +310,91 @@ fn cell_window(r: &mut Renderer, a: &Assets) -> Result<Model, String> {
     ], &[])
 }
 
-pub fn build(r: &mut Renderer, a: &mut Assets) -> Level {
-    let m = load_mats(r, a);
+/// Block 09 from outside, matching the compound's cell houses: the north
+/// and west faces, a barred slit window per cell (dark glass in a steel
+/// frame; only the player's is a real opening), string courses, plinth and
+/// a roof membrane with a parapet.
+fn facade(b: &mut Builder, m: &Mats) {
+    let (zs, zn) = (-CELL_D - WALL, HALL_D + CELL_D + WALL);
+    let xe = HALL_X + 0.3;
+    b.geo(m.facade).cuboid(Vec3::new(-xe, -0.25, zn), Vec3::new(xe, ROOF_Y, zn + 0.01), 4.0, 32, &flat);
+    b.geo(m.facade).cuboid(Vec3::new(-xe - 0.01, -0.25, zs), Vec3::new(-xe, ROOF_Y, zn), 4.0, 1, &flat);
+    for (z, out) in [(zs, -1.0f32), (zn, 1.0)] {
+        for k in -CELLS_EACH_SIDE..=CELLS_EACH_SIDE {
+            for t in 0..2 {
+                if k == 0 && t == 0 && out < 0.0 {
+                    continue;
+                }
+                let x = k as f32 * PITCH;
+                let (y0, y1) = (t as f32 * TIER + 1.95, t as f32 * TIER + 2.55);
+                let (za, zb) = (z, z + out * 0.02);
+                let (za, zb) = (za.min(zb), za.max(zb));
+                b.geo(m.glass).solid(Vec3::new(x - 0.35, y0, za), Vec3::new(x + 0.35, y1, zb), 1.0, &flat);
+                let g = b.geo(m.metal);
+                let (fa, fb) = (z.min(z + out * 0.05), z.max(z + out * 0.05));
+                for (lo, hi) in [
+                    (Vec3::new(x - 0.4, y0 - 0.05, fa), Vec3::new(x + 0.4, y0, fb)),
+                    (Vec3::new(x - 0.4, y1, fa), Vec3::new(x + 0.4, y1 + 0.05, fb)),
+                    (Vec3::new(x - 0.4, y0, fa), Vec3::new(x - 0.35, y1, fb)),
+                    (Vec3::new(x + 0.35, y0, fa), Vec3::new(x + 0.4, y1, fb)),
+                ] {
+                    g.solid(lo, hi, 1.0, &flat);
+                }
+                for i in 1..5 {
+                    let bx = x - 0.35 + 0.14 * i as f32;
+                    g.solid(Vec3::new(bx - 0.012, y0, fa), Vec3::new(bx + 0.012, y1, fb), 1.0, &flat);
+                }
+                let (sa, sb) = (z.min(z + out * 0.1), z.max(z + out * 0.1));
+                b.geo(m.facade).solid(Vec3::new(x - 0.45, y0 - 0.12, sa), Vec3::new(x + 0.45, y0 - 0.05, sb), 1.0, &flat);
+            }
+        }
+        // String course between the tiers and a plinth.
+        let (ca, cb) = (z.min(z + out * 0.08), z.max(z + out * 0.08));
+        b.geo(m.facade).solid(Vec3::new(-xe, TIER - 0.15, ca), Vec3::new(xe, TIER + 0.03, cb), 4.0, &flat);
+        let (pa, pb) = (z.min(z + out * 0.12), z.max(z + out * 0.12));
+        b.geo(m.facade).solid(Vec3::new(-xe - 0.05, -0.3, pa), Vec3::new(xe + 0.05, 0.6, pb), 4.0, &flat);
+    }
+    // Roof membrane over the slab and the skylight frame, parapet around.
+    let ry = ROOF_Y + 0.31;
+    b.geo(m.roof).cuboid(Vec3::new(-xe, ry - 0.01, zs), Vec3::new(xe, ry, 0.6), 4.0, 8, &flat);
+    b.geo(m.roof).cuboid(Vec3::new(-xe, ry - 0.01, 3.6), Vec3::new(xe, ry, zn), 4.0, 8, &flat);
+    for (lo, hi) in [
+        (Vec3::new(-xe, ry, zs), Vec3::new(xe, ry + 0.5, zs + 0.25)),
+        (Vec3::new(-xe, ry, zn - 0.25), Vec3::new(xe, ry + 0.5, zn)),
+        (Vec3::new(-xe, ry, zs), Vec3::new(-xe + 0.25, ry + 0.5, zn)),
+        (Vec3::new(xe - 0.25, ry, zs), Vec3::new(xe, ry + 0.5, zn)),
+    ] {
+        b.geo(m.facade).solid(lo, hi, 4.0, &flat);
+    }
+}
+
+/// Ground, perimeter wall and far massing south of the block, when the
+/// compound isn't there.
+fn backdrop(b: &mut Builder, m: &Mats) {
+    b.geo(m.yard).cuboid(Vec3::new(-80.0, -0.25, -90.0), Vec3::new(80.0, -0.2, -CELL_D - WALL), 4.0, 8, &flat);
+    let gw = b.geo(m.outer_wall);
+    gw.solid(Vec3::new(-80.0, -0.2, -36.6), Vec3::new(80.0, 6.5, -36.0), 3.0, &flat);
+    let gb = b.geo(m.bars);
+    for i in 0..160 {
+        let x = -80.0 + i as f32;
+        gb.cylinder(Vec3::new(x, 6.5, -36.3), Vec3::new(x, 7.3, -36.3), 0.03, 6, &flat);
+    }
+    for (y, z) in [(7.0, -36.3), (7.25, -36.25)] {
+        gb.cylinder(Vec3::new(-80.0, y, z), Vec3::new(80.0, y, z), 0.12, 10, &flat);
+    }
+    // Far buildings beyond the wall (massing) for depth.
+    let gf = b.geo(m.outer_wall);
+    gf.solid(Vec3::new(-40.0, -0.2, -70.0), Vec3::new(-12.0, 14.0, -58.0), 6.0, &flat);
+    gf.solid(Vec3::new(18.0, -0.2, -80.0), Vec3::new(44.0, 22.0, -64.0), 6.0, &flat);
+}
+
+/// `compound`: the Blender-built prison around Block 09 (it brings its
+/// own ground, perimeter wall and backdrop, so the stand-ins here are left
+/// out).
+pub fn build(r: &mut Renderer, a: &mut Assets, kit: &Kit, compound: Option<StaticBatch>, props: &Props) -> Level {
+    let m = load_mats(r, a, kit);
     let window = cell_window(r, a).map_err(|e| warn!("using procedural window: {e}")).ok();
-    let mut b = Builder { authored_window: window.is_some(), geos: Vec::new(), colliders: Vec::new(), yard: false };
+    let mut b = Builder { authored_window: window.is_some(), geos: Vec::new(), instances: Vec::new(), colliders: Vec::new(), yard: false };
 
     // --- Cells: south row (player's row) on two tiers, north row on two tiers.
     for k in -CELLS_EACH_SIDE..=CELLS_EACH_SIDE {
@@ -322,8 +422,29 @@ pub fn build(r: &mut Renderer, a: &mut Assets) -> Level {
         let g = b.geo(m.block);
         g.cuboid(Vec3::new(fx0, 0.0, -CELL_D - WALL), Vec3::new(fx1, ROOF_Y, zw.0), 2.0, face, hs);
         g.cuboid(Vec3::new(fx0, 0.0, zw.1), Vec3::new(fx1, ROOF_Y, HALL_D + CELL_D + WALL), 2.0, face, hs);
-        g.cuboid(Vec3::new(fx0, 0.0, zw.0), Vec3::new(fx1, 4.0, zw.1), 2.0, face, hs);
+        // The east end opens onto the main corridor through a barred sally
+        // gate (closed; the end wall's collider stays).
+        let gate_top = if sx > 0.0 { 2.8 } else { 0.0 };
+        g.cuboid(Vec3::new(fx0, gate_top, zw.0), Vec3::new(fx1, 4.0, zw.1), 2.0, face, hs);
         g.cuboid(Vec3::new(fx0, 7.2, zw.0), Vec3::new(fx1, ROOF_Y, zw.1), 2.0, face, hs);
+        if sx > 0.0 {
+            g.cuboid(Vec3::new(fx0, 0.0, zw.0 - 0.01), Vec3::new(fx1, gate_top, zw.0), 2.0, 32, hs);
+            g.cuboid(Vec3::new(fx0, 0.0, zw.1), Vec3::new(fx1, gate_top, zw.1 + 0.01), 2.0, 16, hs);
+            g.cuboid(Vec3::new(fx0, gate_top - 0.01, zw.0), Vec3::new(fx1, gate_top, zw.1), 2.0, 4, hs);
+            let gm = b.geo(m.metal);
+            let gx = wx + 0.15;
+            gm.solid(Vec3::new(gx - 0.05, 0.0, zw.0), Vec3::new(gx + 0.05, gate_top, zw.0 + 0.1), 1.0, &flat);
+            gm.solid(Vec3::new(gx - 0.05, 0.0, zw.1 - 0.1), Vec3::new(gx + 0.05, gate_top, zw.1), 1.0, &flat);
+            gm.solid(Vec3::new(gx - 0.05, gate_top - 0.12, zw.0), Vec3::new(gx + 0.05, gate_top, zw.1), 1.0, &flat);
+            for y in [0.12f32, 1.1, 2.0] {
+                gm.solid(Vec3::new(gx - 0.03, y, zw.0), Vec3::new(gx + 0.03, y + 0.06, zw.1), 1.0, &flat);
+            }
+            let gb = b.geo(m.bars);
+            for i in 1..22 {
+                let z = zw.0 + 3.0 * i as f32 / 22.0;
+                gb.cylinder(Vec3::new(gx, 0.0, z), Vec3::new(gx, gate_top, z), 0.016, 6, &flat);
+            }
+        }
         let gb = b.geo(m.bars);
         for i in 0..=12 {
             let z = zw.0 + 3.0 * i as f32 / 12.0;
@@ -351,13 +472,20 @@ pub fn build(r: &mut Renderer, a: &mut Assets) -> Level {
         (-w, WINDOW.y + WINDOW_HALF_HEIGHT, w, ROOF_Y),
     ] {
         let z = -CELL_D - WALL;
-        b.geo(m.outer_wall).cuboid(Vec3::new(x0, y0, z - 0.01), Vec3::new(x1, y1, z), 3.0, 16, &flat);
+        let y0 = if y0 == 0.0 { -0.25 } else { y0 };
+        b.geo(m.facade).cuboid(Vec3::new(x0, y0, z - 0.01), Vec3::new(x1, y1, z), 4.0, 16, &flat);
     }
+    facade(&mut b, &m);
     let g = b.geo(m.block);
     g.cuboid(Vec3::new(-HALL_X, TIER * 2.0, -CELL_D - WALL), Vec3::new(HALL_X, ROOF_Y, 0.0), 2.0, 32, hs);
-    g.cuboid(Vec3::new(-HALL_X, TIER * 2.0, HALL_D), Vec3::new(HALL_X, ROOF_Y, HALL_D + CELL_D + WALL), 2.0, 16, hs);
+    g.cuboid(Vec3::new(-HALL_X, TIER * 2.0, HALL_D), Vec3::new(HALL_X, ROOF_Y, HALL_D + CELL_D + WALL), WALL_TILE, 16, hs);
     g.cuboid(Vec3::new(-HALL_X, TIER * 2.0 - 0.05, -CELL_D - WALL), Vec3::new(HALL_X, TIER * 2.0, 0.12), 2.0, 4, hs);
     g.cuboid(Vec3::new(-HALL_X, TIER * 2.0 - 0.05, HALL_D - 0.12), Vec3::new(HALL_X, TIER * 2.0, HALL_D + CELL_D + WALL), 2.0, 4, hs);
+    // Painted over the north tier (tools/building/materials.py).
+    if let Some(sign) = kit.sign("sign_block09") {
+        let map = |p: Vec3| Vec2::new((p.x + 4.0) / 8.0, (8.0 - p.y) / 2.0);
+        b.geo(sign).quad_mapped(Vec3::new(3.4, TIER * 2.0 + 0.05, HALL_D - 0.004), Vec3::new(-6.8, 0.0, 0.0), Vec3::new(0.0, 1.5, 0.0), &map, hs);
+    }
     // Slab over the cell rows (blocks the sun except through skylights).
     b.geo(m.ceiling).cuboid(Vec3::new(-HALL_X, TIER * 2.0, -CELL_D - WALL), Vec3::new(HALL_X, TIER * 2.0 + 0.3, 0.12), 2.0, 8 | 4, &flat);
     b.geo(m.ceiling).cuboid(Vec3::new(-HALL_X, TIER * 2.0, HALL_D - 0.12), Vec3::new(HALL_X, TIER * 2.0 + 0.3, HALL_D + CELL_D + WALL), 2.0, 8 | 4, &flat);
@@ -422,29 +550,19 @@ pub fn build(r: &mut Renderer, a: &mut Assets) -> Level {
 
     // --- Yard outside the cell window: ground, perimeter wall, razor wire.
     b.yard = true;
-    b.geo(m.yard).cuboid(Vec3::new(-80.0, -0.25, -90.0), Vec3::new(80.0, -0.2, -CELL_D - WALL), 4.0, 8, &flat);
-    let gw = b.geo(m.outer_wall);
-    gw.solid(Vec3::new(-80.0, -0.2, -36.6), Vec3::new(80.0, 6.5, -36.0), 3.0, &flat);
-    let gb = b.geo(m.bars);
-    for i in 0..160 {
-        let x = -80.0 + i as f32;
-        gb.cylinder(Vec3::new(x, 6.5, -36.3), Vec3::new(x, 7.3, -36.3), 0.03, 6, &flat);
+    if compound.is_none() {
+        backdrop(&mut b, &m);
     }
-    for (y, z) in [(7.0, -36.3), (7.25, -36.25)] {
-        gb.cylinder(Vec3::new(-80.0, y, z), Vec3::new(80.0, y, z), 0.12, 10, &flat);
-    }
-    // Far buildings beyond the wall (massing) for depth.
-    let gf = b.geo(m.outer_wall);
-    gf.solid(Vec3::new(-40.0, -0.2, -70.0), Vec3::new(-12.0, 14.0, -58.0), 6.0, &flat);
-    gf.solid(Vec3::new(18.0, -0.2, -80.0), Vec3::new(44.0, 22.0, -64.0), 6.0, &flat);
-
     b.yard = false;
     // --- Fixtures: cell lamp, hall lamps (emissive) + lights.
     let mut lights = Vec::new();
     let gl = b.geo(m.lamp);
     gl.solid(Vec3::new(-0.08, CELL_H - 0.05, -2.6), Vec3::new(0.08, CELL_H - 0.01, -1.4), 1.0, &flat);
     b.geo(m.metal).solid(Vec3::new(-0.12, CELL_H - 0.01, -2.65), Vec3::new(0.12, CELL_H, -1.35), 1.0, &flat);
-    lights.push(Light { position: DVec3::new(0.0, (CELL_H - 0.25) as f64, -2.0), color: Vec3::new(0.85, 0.95, 1.0) * 6.0, radius: 6.5, spot: None });
+    lights.push(Light { position: DVec3::new(0.0, (CELL_H - 0.25) as f64, -2.0), color: Vec3::new(0.71, 0.83, 1.0) * 0.95, radius: 5.0, spot: None });
+    // Broad morning bounce from the window reveal and the opposite wall.
+    lights.push(Light { position: DVec3::new(-0.42, 2.20, -3.84), color: Vec3::new(1.0, 0.73, 0.50) * 9.7, radius: 4.1, spot: None });
+    lights.push(Light { position: DVec3::new(1.21, 1.78, -2.88), color: Vec3::new(1.0, 0.76, 0.59) * 1.3, radius: 3.15, spot: None });
     let mut x = -12.5f32;
     while x <= 12.6 {
         for z in [3.0f32, 7.0] {
@@ -463,6 +581,15 @@ pub fn build(r: &mut Renderer, a: &mut Assets) -> Level {
         lights.push(Light { position: DVec3::new(x as f64, (TIER - 0.4) as f64, 0.9), color: Vec3::new(1.0, 0.8, 0.55) * 4.0, radius: 5.5, spot: None });
     }
 
+    // --- Modelled props (tools/blender/props.py), merged into the shells.
+    let quarter_turn = std::f32::consts::FRAC_PI_2;
+    let station = props.place(&mut b, "guard_desk", Vec3::new(-7.0, 0.0, 5.0), -quarter_turn)
+        && props.place(&mut b, "office_chair", Vec3::new(-7.65, 0.0, 5.1), -quarter_turn + 0.25);
+    let dayroom = [3.5f32, 7.5].into_iter().all(|x| props.place(&mut b, "dayroom_table", Vec3::new(x, 0.0, 5.0), 0.3 * x));
+    b.yard = true;
+    let towers = [(-14.0f32, -33.0f32, 0.6f32), (26.0, -33.0, -0.4)].into_iter().all(|(x, z, yaw)| props.place(&mut b, "watchtower", Vec3::new(x, -0.2, z), yaw));
+    b.yard = false;
+
     // --- Upload shells.
     let mut batch = StaticBatch::new();
     let mut yard_batch = StaticBatch::new();
@@ -475,6 +602,11 @@ pub fn build(r: &mut Renderer, a: &mut Assets) -> Level {
             Ok(mesh) => target.add_mesh(mesh, *mat_id, DVec3::ZERO, Mat4::IDENTITY, params),
             Err(e) => warn!("level mesh: {e}"),
         }
+    }
+    for &(mesh, material, matrix, yard, range) in &b.instances {
+        let lod = DrawParams { max_distance: range.max, min_distance: range.min, shadow_distance: range.shadow, ..Default::default() };
+        let (target, params) = if yard { (&mut yard_batch, DrawParams { receive_shadow: false, ..lod }) } else { (&mut batch, lod) };
+        target.add_mesh(mesh, material, DVec3::ZERO, matrix, params);
     }
 
     // --- Sliding door (its own mesh, moved at runtime).
@@ -543,15 +675,17 @@ pub fn build(r: &mut Renderer, a: &mut Assets) -> Level {
             put(&mut batch, bunk_m, Vec3::new(bx, tier + BUNK_Y, zc), yaw_in, white);
             let mx = if north { bx - 0.38 } else { bx + 0.38 };
             let mat_m = if player || h % 4 != 1 { &mattress } else { &mattress_old };
-            put(&mut batch, mat_m, Vec3::new(mx, tier + BUNK_Y + 0.19, zc), 0.0, white);
+            let canvas = if player { [0.23, 0.26, 0.29, 1.0] } else { white };
+            put(&mut batch, mat_m, Vec3::new(mx, tier + BUNK_Y + 0.19, zc), 0.0, canvas);
             let pz = if north { zc + 0.68 } else { zc - 0.68 };
-            put(&mut batch, &bedroll, Vec3::new(mx, tier + SEAT_Y, pz), 0.12, white);
+            put(&mut batch, &bedroll, Vec3::new(mx, tier + SEAT_Y, pz), 0.12, canvas);
             // Toilet/sink against the back wall, opposite corner.
             let (tx, tz, tyaw) = if north { (cx - hw + 0.42, HALL_D + CELL_D - 0.4, std::f32::consts::PI) } else { (cx + hw - 0.42, -CELL_D + 0.4, 0.0) };
-            let t_m = if player || h.is_multiple_of(2) { &toilet } else { &toilet_dirty };
-            put(&mut batch, t_m, Vec3::new(tx, tier, tz), tyaw, white);
+            let t_m = if !player && h.is_multiple_of(2) { &toilet } else { &toilet_dirty };
+            let steel = if player { [0.067, 0.061, 0.054, 1.0] } else { white };
+            put(&mut batch, t_m, Vec3::new(tx, tier, tz), tyaw, steel);
             if player {
-                put(&mut batch, &mirror, Vec3::new(tx, 1.45, -CELL_D), 0.0, white);
+                put(&mut batch, &mirror, Vec3::new(tx, 1.45, -CELL_D), 0.0, steel);
                 put(&mut batch, &shelf, Vec3::new(cx + hw, 1.55, -1.7), -quarter, white);
                 put(&mut batch, &jumpsuit, Vec3::new(cx + hw - 0.14, 1.68, -1.7), -quarter, white);
                 put(&mut batch, &casefile, Vec3::new(cx + hw - 0.14, 1.75, -1.72), -quarter + 0.2, white);
@@ -565,15 +699,20 @@ pub fn build(r: &mut Renderer, a: &mut Assets) -> Level {
     b.collide_low(Vec3::new(0.6, 0.0, -1.15), Vec3::new(0.9, 0.0, -0.85));
 
     // Guard station and mess tables in the hall.
-    put(&mut batch, &desk, Vec3::new(-7.0, 0.0, 5.0), quarter, white);
-    put(&mut batch, &chair, Vec3::new(-7.6, 0.0, 5.0), quarter, white);
+    if !station {
+        put(&mut batch, &desk, Vec3::new(-7.0, 0.0, 5.0), quarter, white);
+        put(&mut batch, &chair, Vec3::new(-7.6, 0.0, 5.0), quarter, white);
+    }
     b.collide_low(Vec3::new(-7.5, 0.0, 4.15), Vec3::new(-6.5, 0.0, 5.85));
-    for (i, x) in [3.5f32, 7.5].into_iter().enumerate() {
+    for x in [3.5f32, 7.5] {
+        if dayroom {
+            b.collide_low(Vec3::new(x - 0.95, 0.0, 4.05), Vec3::new(x + 0.95, 0.0, 5.95));
+            continue;
+        }
         put(&mut batch, &table, Vec3::new(x, 0.0, 5.0), 0.0, white);
         put(&mut batch, &bench, Vec3::new(x, 0.0, 3.95), 0.0, white);
         put(&mut batch, &bench, Vec3::new(x, 0.0, 6.05), std::f32::consts::PI, white);
         b.collide_low(Vec3::new(x - 1.25, 0.0, 3.75), Vec3::new(x + 1.25, 0.0, 6.25));
-        let _ = i;
     }
     put(&mut batch, &trash, Vec3::new(-row_x + 0.6, 0.0, 1.9), 0.0, white);
     put(&mut batch, &broom, Vec3::new(-row_x + 0.4, 0.0, 2.6), 0.3, white);
@@ -583,9 +722,11 @@ pub fn build(r: &mut Renderer, a: &mut Assets) -> Level {
     put(&mut batch, &clock, Vec3::new(HALL_X - 0.32, 3.4, 8.0), -quarter, white);
     // Yard: towers, fence line, searchlight.
     let batch_main = std::mem::replace(&mut batch, yard_batch);
-    put(&mut batch, &tower, Vec3::new(-14.0, -0.2, -33.0), 0.6, white);
-    put(&mut batch, &tower, Vec3::new(26.0, -0.2, -33.0), -0.4, white);
-    put(&mut batch, &searchlight, Vec3::new(-14.0, 5.7, -33.0), 2.6, white);
+    if !towers {
+        put(&mut batch, &tower, Vec3::new(-14.0, -0.2, -33.0), 0.6, white);
+        put(&mut batch, &tower, Vec3::new(26.0, -0.2, -33.0), -0.4, white);
+        put(&mut batch, &searchlight, Vec3::new(-14.0, 5.7, -33.0), 2.6, white);
+    }
     let mut x = -30.0f32;
     while x < 30.0 {
         put(&mut batch, &fence, Vec3::new(x, -0.2, -22.0), 0.0, white);
@@ -605,6 +746,7 @@ pub fn build(r: &mut Renderer, a: &mut Assets) -> Level {
     Level {
         batch,
         yard,
+        compound: compound.unwrap_or_default(),
         door,
         colliders: b.colliders,
         door_collider,

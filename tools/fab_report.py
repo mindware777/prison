@@ -191,7 +191,7 @@ def print_text(assets: dict[str, list[GlbInfo]], problems_only: bool) -> None:
 
 
 def print_markdown(assets: dict[str, list[GlbInfo]]) -> None:
-    print("| 에셋 | GLB | 정점 | 삼각형 | 텍스처 | 스킨 | 애니 | 상태 |")
+    print("| Asset | GLB | Vertices | Triangles | Textures | Skin | Anims | Status |")
     print("|---|---:|---:|---:|---|---:|---:|---|")
     for key, files in assets.items():
         vertices = sum(f.vertices for f in files)
@@ -202,7 +202,7 @@ def print_markdown(assets: dict[str, list[GlbInfo]]) -> None:
         anims = sum(f.animations for f in files)
         problems = sum(1 for f in files if atlas_issues(f))
         state = "OK" if problems == 0 else f"{len(files) - problems}/{len(files)} OK"
-        tex = f"{images} (PNG)" if non_png == 0 else f"{images} ({non_png} 변환 필요)"
+        tex = f"{images} (PNG)" if non_png == 0 else f"{images} ({non_png} need converting)"
         print(
             f"| {key} | {len(files)} | {vertices:,} | {triangles:,} | {tex} "
             f"| {skins or '-'} | {anims or '-'} | {state} |"

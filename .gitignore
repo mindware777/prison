@@ -25,3 +25,4 @@ __pycache__/
 
 # Packaged builds (tools/package.py)
 /dist/
+/out/

@@ -1,4 +1,4 @@
-# EVERWORLD: PRISON — English (base language, complete).
+# Prison — English (base language, complete).
 # Format: see atlas::i18n. Keys are stable ids; {name} are placeholders.
 @language = en
 @name = English
@@ -10,6 +10,7 @@ title.block = BLOCK 09
 title.header = ATLAS ENGINE  ·  SINGLE PLAYER  ·  10-MINUTE VERTICAL SLICE
 menu.start = Start
 menu.options = Options
+menu.character = Character
 menu.quit = Quit
 menu.resume = Resume
 menu.title = Return to title
@@ -310,3 +311,32 @@ overlay.thinks = thinks this frame: F{f} N{n} Far{far} D{d}
 overlay.cost = cost {total} µs (retier {retier} · think {think} · apply {apply})
 overlay.fights = fights {fights}   broken up {separated}   rejected intents {rejected}
 overlay.guard = {name} — {act}   suspicion {suspicion}%
+
+look.title = CHARACTER
+look.hair = Hair color
+look.skin = Skin tone
+look.applied = Applied
+look.not_applied = Not applied
+look.saved = Saved
+look.key.choose = Choose
+look.key.category = Category
+look.key.turn = Turn
+look.key.zoom = Face / body
+look.key.apply = Apply
+look.key.back = Back
+look.hair.natural = Natural
+look.hair.black = Black
+look.hair.dark_brown = Dark brown
+look.hair.brown = Brown
+look.hair.light_brown = Light brown
+look.hair.auburn = Auburn
+look.hair.ginger = Ginger
+look.hair.blonde = Blonde
+look.hair.platinum = Platinum
+look.hair.gray = Gray
+look.hair.white = White
+look.skin.natural = Natural
+look.skin.light = Light
+look.skin.tan = Tan
+look.skin.brown = Brown
+look.skin.deep = Deep
