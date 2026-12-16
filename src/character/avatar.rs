@@ -13,7 +13,7 @@ struct Avatar {
 }
 
 const PLAYER: Avatar = Avatar {
-    mesh: "custom/block09/hero.glb",
+    mesh: "custom/block09/v8/hero.glb",
     skeleton: Skeleton::Mixamo,
     height: 1.79,
     surfaces: &[
