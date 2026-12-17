@@ -6,7 +6,7 @@ mod hem;
 mod spring;
 pub mod strike;
 pub use hem::{enabled as cloth_enabled, set_enabled as set_cloth_enabled};
-pub use avatar::player_rig;
+pub use avatar::{cast_rig, player_rig};
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -291,6 +291,7 @@ impl Library {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)] // Mixamo: the old guard; kept for the viewer's retarget code.
 pub enum Skeleton {
     Biped,
     Mixamo,
@@ -872,26 +873,6 @@ fn lod_model(r: &mut Renderer, data: &ModelData, name: &str, cell: f32) -> Optio
             None
         }
     }
-}
-
-/// Loads the Scavenger as an inmate in an orange jumpsuit, with its LOD.
-pub fn load_inmate_lod(r: &mut Renderer, a: &Assets, hue: [f32; 3], name: &str) -> Result<(Model, Vec<Model>), String> {
-    let mut data = a.model_data("fab/free_nomad/Scavenger.glb", CHARACTER_TEXTURES)?;
-    for n in &mut data.nodes {
-        if n.name.contains("backpack") {
-            n.meshes.clear();
-        }
-    }
-    inmate_texture(&mut data, hue);
-    let model = r.load_model(&data, name).map_err(|e| e.to_string())?;
-    Ok((model, lod_models(r, &data, name)))
-}
-
-pub fn load_guard_lod(r: &mut Renderer, a: &Assets) -> Result<(Model, Vec<Model>), String> {
-    let path = "fab/mall_cop_animated/source/mall_cop_sf.glb";
-    let data = a.model_data(path, CHARACTER_TEXTURES)?;
-    let model = r.load_model(&data, "mall_cop_sf.glb").map_err(|e| e.to_string())?;
-    Ok((model, lod_models(r, &data, "guard")))
 }
 
 /// Loads the Scavenger as an inmate in an orange jumpsuit.

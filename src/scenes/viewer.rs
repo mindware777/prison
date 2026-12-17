@@ -130,6 +130,8 @@ impl Viewer {
         let body = spawn(w, r, 0, motion, place)?;
         let auto = crate::video_on() && view.is_none();
         let orbit = view.map_or(PI * 0.2, |k| VIEWS[k].1);
+        // PRISON_VIEWER_ZOOM=0..1: 0 the face, 1 the whole body.
+        let zoom = std::env::var("PRISON_VIEWER_ZOOM").ok().and_then(|v| v.parse::<f32>().ok()).map_or(1.0, |z| z.clamp(0.0, 1.0));
         Ok(Self {
             body,
             rig: 0,
@@ -139,8 +141,8 @@ impl Viewer {
             orbit,
             orbit_to: orbit,
             pitch: 0.1,
-            zoom: 1.0,
-            zoom_to: 1.0,
+            zoom,
+            zoom_to: zoom,
             view,
             auto,
             turntable: auto,

@@ -234,6 +234,27 @@ impl Reaction {
         self.fall.is_some()
     }
 
+    /// Keeps a fallen body on the ground (out cold).
+    pub fn hold(&mut self) {
+        if let Some(f) = &mut self.fall
+            && f.down > 0.0
+        {
+            f.down = f.down.min(DOWN_TIME * 0.5);
+        }
+    }
+
+    /// Topples the body away from `from` (world direction to the hitter)
+    /// if it isn't falling already.
+    pub fn fell(&mut self, from: Vec3) {
+        if self.fall.is_some() {
+            return;
+        }
+        let dir = Vec3::new(-from.x, 0.0, -from.z).normalize_or_zero();
+        let axis = Vec3::Y.cross(if dir == Vec3::ZERO { Vec3::Z } else { dir }).normalize_or_zero();
+        self.fall = Some(Fall { axis, tilt: 0.05, rate: 1.2, down: 0.0 });
+        self.tally = 0.0;
+    }
+
     /// Applies a hit to part `part` of a body facing `yaw`; returns true if
     /// it knocks the body down.
     pub fn hit(&mut self, rig: &Rig, pose: &Pose, m: Mat4, yaw: f32, part: usize, impact: &Impact) -> bool {

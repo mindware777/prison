@@ -223,6 +223,22 @@ impl Sim {
         self.player
     }
 
+    /// Jumps the clock to `now` (sleep, the hole, waiting): every body is
+    /// released and everyone is where the timetable puts them then.
+    pub fn jump(&mut self, now: f64) {
+        self.clock.now = now;
+        let player = self.player;
+        for (id, a) in self.agents.iter_mut() {
+            if id != player {
+                a.pinned = false;
+                a.body = Body::Abstract;
+            }
+            a.last_tick = now;
+        }
+        self.events.prune(now);
+        self.settle();
+    }
+
     pub fn agent(&self, id: AgentId) -> Option<&Agent> {
         self.agents.get(id)
     }

@@ -108,6 +108,18 @@ Texturing can run alongside steps 4–5 once the parts it covers are locked.
    `{node}_orm.png` (linear: R occlusion, G roughness, B metalness). 2048² for face and body, less for small parts.
 4. Judge them under the game's lighting, not only in Cycles: Cycles renders individual hairs and full indirect light,
    the game does not.
+5. `tools/blender/bake_character.py` writes the color maps from the source file. A material that is one image
+   into Base Color is copied directly. For the eight-strip `Strand atlas`, the bake strengthens alpha inside
+   each ribbon to keep coverage in smaller mip levels. The exporter adds reversed triangles with matching
+   normals for these cards. Cycles bakes the face color to `body_color.png` and the scalp mask to
+   `body_orm.png` for occlusion and roughness at 2048². A mesh laid out in UDIM-style tiles (the body: head
+   in tile 0, limbs in tiles 1–8, the right side mirrored two rows up) is packed into one atlas first
+   (`tools/blender/game_uv.py`: head a quarter, every other tile a sixteenth); the export packs it the same way:
+
+   ```bash
+   "$BLENDER" -b --factory-startup --python-exit-code 1 character_art/head_04_cards.blend \
+       -P tools/blender/bake_character.py -- assets/custom/hero04/v04 body hair eye.L eye.R
+   ```
 
 ## 7. Export
 
@@ -118,9 +130,14 @@ Texturing can run alongside steps 4–5 once the parts it covers are locked.
    Rigify leaves without a deform parent (thighs, shoulders, upper arms), so the legs follow the hips and the arms
    the chest:
 
+   It keeps what static shape keys add at rest (e.g. "Lid fit") and skins parts parented to a bone (the eyes) to
+   that bone. The player's GLB takes multires level 1, the crowd's (`cast.glb`, same folder and maps) level 0:
+
    ```bash
-   "$BLENDER" -b --factory-startup --python-exit-code 1 character_art/shorts_03.blend \
-       -P tools/blender/export_character.py -- assets/custom/hero03/v03/hero.glb
+   for v in hero:1 cast:0; do
+     "$BLENDER" -b --factory-startup --python-exit-code 1 character_art/head_04_cards.blend \
+         -P tools/blender/export_character.py -- assets/custom/hero04/v04/${v%%:*}.glb ${v#*:}
+   done
    ```
 2. Node names are the contract with `src/character/avatar.rs`, which assigns materials by node name (`face`, `body`,
    `eye`, `shirt`, `pants` ...). Keep them stable between versions.

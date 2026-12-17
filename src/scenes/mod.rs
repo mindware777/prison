@@ -127,13 +127,13 @@ impl PlayScene {
 #[derive(Clone, Copy)]
 pub enum Cast {
     /// The old-timer in the cell next to the player's.
-    Baek,
+    Walter,
     /// Block 09's day-shift hall guard.
-    Jang,
+    Jarrell,
     /// Block 09's night-shift hall guard.
     NightGuard,
-    Moon,
-    Kwak,
+    Moran,
+    Lenny,
     /// The guard posted in the laundry.
     LaundryGuard,
 }
@@ -146,10 +146,10 @@ pub fn cast(sim: &mut Sim, who: Cast) -> AgentId {
         sim.agents.iter().find(|(_, a)| a.role == Role::Inmate { block: block as u8, cell }).map(|(id, _)| id).expect("inmate")
     };
     let (id, name) = match who {
-        Cast::Baek => (inmate_in(sim, 1.0), "speaker.baek"),
-        Cast::Moon => (inmate_in(sim, -2.0), "speaker.moon"),
-        Cast::Kwak => (inmate_in(sim, -3.0), "speaker.kwak"),
-        Cast::Jang => (sim.guards_at(hall, Shift::Day).next().expect("guard"), "speaker.jang"),
+        Cast::Walter => (inmate_in(sim, 1.0), "speaker.walter"),
+        Cast::Moran => (inmate_in(sim, -2.0), "speaker.moran"),
+        Cast::Lenny => (inmate_in(sim, -3.0), "speaker.lenny"),
+        Cast::Jarrell => (sim.guards_at(hall, Shift::Day).next().expect("guard"), "speaker.jarrell"),
         Cast::NightGuard => (sim.guards_at(hall, Shift::Night).next().expect("guard"), "speaker.guard"),
         Cast::LaundryGuard => (sim.guards_at(sim.places.laundry, Shift::Day).next().expect("guard"), "speaker.guard"),
     };

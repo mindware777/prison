@@ -95,11 +95,16 @@ FACILITIES = [
     room("utility", 34.0, 42.0, -35.8, -32.0, 4.0, rust=True),
     room("food_store", 50.6, 70.0, -2.0, 16.0, 5.0, door=(1, 4.0, 8.0)),
     room("bathhouse", 6.0, 15.0, 20.0, 31.0, 3.6, sim="showers", door=(1, 24.0, 27.0)),
-    room("infirmary", -12.0, 15.0, 178.0, 196.0, 4.2, sim="infirmary", door=(1, 185.4, 188.6)),
-    room("segregation", -52.0, -12.6, 178.0, 196.0, 4.5, sim="security", door=(3, -16.0, -13.0)),
+    room("infirmary", -12.0, 15.0, 178.0, 196.0, 4.2, sim="infirmary", door=[(1, 185.4, 188.6), (3, 5.0, 7.5)]),
+    room("segregation", -52.0, -31.0, 178.0, 196.0, 4.5, sim="security", door=(3, -36.0, -33.0)),
+    # Programs: the chapel and the library, off the north corridor.
+    room("chapel", -30.6, -21.8, 178.0, 196.0, 5.0, sim="chapel", door=(3, -27.4, -25.0)),
+    room("library", -21.4, -12.4, 178.0, 196.0, 4.2, sim="library", door=(3, -18.2, -15.8)),
     room("north_corridor", -52.0, 15.2, 196.5, 199.7, 3.6),
     room("industries", 22.0, 96.0, 176.0, 200.0, 8.0, sim="workshop", door=(0, 186.4, 189.6)),
-    room("control", 4.0, 33.0, 204.3, 215.0, 4.5, door=[(2, 15.5, 21.68), (3, 16.8, 20.4)]),
+    room("control", 4.0, 33.0, 204.3, 215.0, 4.5, door=[(2, 15.5, 21.68), (3, 16.8, 20.4), (1, 208.4, 210.8)]),
+    # Visiting room: booths with glass and phones, east of the control center.
+    room("visitation", 33.6, 50.0, 204.3, 215.0, 4.2, sim="visitation", door=(0, 208.4, 210.8)),
     room("gatehouse", 4.0, 33.0, 215.6, 232.0, 7.0, door=[(2, 16.8, 20.4), (3, 16.8, 20.4)]),
     room("admin", -12.0, 50.0, 240.0, 258.0, 10.5, sim="staff", door=(3, 17.0, 21.0)),
 ]

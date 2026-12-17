@@ -48,6 +48,18 @@ const PUNCH_PEAK: f32 = 0.3;
 const ATTACK_LEN: f32 = 0.9;
 /// One hit per attacker and target within this long (s).
 const HIT_COOLDOWN: f32 = 0.45;
+/// Health: a body starts with this much; hits take some off (see
+/// [`Play::strikes`]); at zero it is out cold.
+pub const MAX_HP: f32 = 100.0;
+/// Damage per knockdown's worth of hit momentum, and extra for a fall.
+const DAMAGE: f32 = 34.0;
+const FALL_DAMAGE: f32 = 8.0;
+/// Out cold this long (s) before getting up (the player: until the
+/// scene decides).
+const KO_TIME: f32 = 25.0;
+/// Health comes back after this long (s) without a hit, at this rate (/s).
+const REGEN_AFTER: f32 = 6.0;
+const REGEN: f32 = 4.0;
 
 fn smooth(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
@@ -110,6 +122,21 @@ pub struct Body {
     hit_cool: Vec<(usize, f32)>,
     /// Swings thrown (fists alternate left and right).
     punches: u32,
+    /// Health (see [`MAX_HP`]); out cold time (0 = conscious).
+    pub hp: f32,
+    pub ko: f32,
+    /// Guard up (hits from the front do a fifth of the damage, no stagger).
+    pub blocking: bool,
+    block_t: f32,
+    /// Play time of the last hit taken (health bars, regeneration).
+    pub hit_at: f32,
+    /// Between an NPC's swings (s).
+    cool: f32,
+    /// The script owns the goal (the crowd leaves it alone).
+    pub held: bool,
+    /// A foe of the player's (always shows a health bar).
+    pub hostile: bool,
+    pub looted: bool,
 }
 
 impl Body {
@@ -125,6 +152,16 @@ impl Body {
         self.attack_t = 0.0;
         self.punches += 1;
         self.ch.restart(Clip::Lib(Motion::Interact), 0.1);
+    }
+
+    pub fn out_cold(&self) -> bool {
+        self.ko > 0.0
+    }
+
+    /// Back on its feet with some health (after a knockout).
+    pub fn revive(&mut self, hp: f32) {
+        self.ko = 0.0;
+        self.hp = hp;
     }
 }
 
@@ -277,8 +314,8 @@ struct Line {
 }
 
 struct Ask {
-    prompt: &'static str,
-    options: Vec<&'static str>,
+    prompt: Cow<'static, str>,
+    options: Vec<Cow<'static, str>>,
     selected: usize,
     opened: f32,
 }
@@ -352,15 +389,25 @@ pub struct Play {
     pub show_hud: bool,
     ambience: Option<Voice>,
     pub prompt_alpha: f32,
-    title: &'static str,
-    time: &'static str,
+    title: Cow<'static, str>,
+    time: Cow<'static, str>,
+    /// Show the opening time-and-title card.
+    pub card: bool,
+    /// Agents the crowd embodies first (named characters).
+    pub vip: Vec<AgentId>,
+    /// Fighting with health and knockouts (the campaign).
+    pub combat: bool,
+    /// Hits this frame for the scene: (attacker, target, knocked out).
+    pub hits: Vec<(usize, usize, bool)>,
+    /// Ground level outdoors when it differs from `ground` (the yard).
+    pub ground_out: Option<f32>,
+    cam_fwd: Vec3,
 }
 
 impl Play {
-    pub fn new(index: usize, time: &'static str, title: &'static str, w: &World) -> Self {
+    pub fn new(index: usize, time: impl Into<Cow<'static, str>>, title: impl Into<Cow<'static, str>>, w: &World) -> Self {
         // Cell doors stand open outside scene 1.
-        let mut boxes: Vec<Aabb> = w.level.colliders.iter().enumerate().filter(|(i, _)| *i != w.level.door_collider).map(|(_, c)| *c).collect();
-        boxes.extend(w.areas.colliders.iter().copied());
+        let boxes = Self::base_walls(w);
         Self {
             index,
             t: 0.0,
@@ -397,8 +444,14 @@ impl Play {
             show_hud: true,
             ambience: None,
             prompt_alpha: 0.0,
-            title,
-            time,
+            title: title.into(),
+            time: time.into(),
+            card: true,
+            vip: Vec::new(),
+            combat: false,
+            hits: Vec::new(),
+            ground_out: None,
+            cam_fwd: Vec3::Z,
         }
     }
 
@@ -407,8 +460,29 @@ impl Play {
     pub fn spawn(&mut self, r: &mut Renderer, w: &World, rig: usize, pos: Vec3, yaw: f32, agent: Option<AgentId>) -> usize {
         let idle = idle_clip(w, rig, 0);
         let ch = Character::new(r, &w.rigs, &w.lib, rig, pos, yaw, idle).expect("character");
-        self.bodies.push(Body { ch, agent, goal: Goal::Idle, run: false, visible: true, crowd: false, seat: None, waypoint: 0, seated: false, name: None, idle, sat: None, glide: None, route: Route::default(), weapon: Weapon::Fist, strength: 1.0, attack_t: ATTACK_LEN, strike_prev: Vec::new(), hit_cool: Vec::new(), punches: 0 });
+        self.bodies.push(Body { ch, agent, goal: Goal::Idle, run: false, visible: true, crowd: false, seat: None, waypoint: 0, seated: false, name: None, idle, sat: None, glide: None, route: Route::default(), weapon: Weapon::Fist, strength: 1.0, attack_t: ATTACK_LEN, strike_prev: Vec::new(), hit_cool: Vec::new(), punches: 0, hp: MAX_HP, ko: 0.0, blocking: false, block_t: 0.0, hit_at: -100.0, cool: 0.0, held: false, hostile: false, looted: false });
         self.bodies.len() - 1
+    }
+
+    /// Replaces the walls (scenes that open and close doors).
+    pub fn set_walls(&mut self, boxes: Vec<Aabb>) {
+        self.walls = Walls::new(boxes);
+    }
+
+    /// The walls every scene starts with (the level and the built areas,
+    /// cell doors open).
+    pub fn base_walls(w: &World) -> Vec<Aabb> {
+        let mut boxes: Vec<Aabb> = w.level.colliders.iter().enumerate().filter(|(i, _)| *i != w.level.door_collider).map(|(_, c)| *c).collect();
+        boxes.extend(w.areas.colliders.iter().copied());
+        boxes
+    }
+
+    /// Floor height under `p`.
+    pub fn ground_at(&self, w: &World, p: Vec3) -> f32 {
+        match self.ground_out {
+            Some(g) if w.areas.outdoors(p) => g,
+            _ => self.ground,
+        }
     }
 
     /// Body 0 is the player.
@@ -476,11 +550,12 @@ impl Play {
         self.lines.push(Line { start, dur, speaker, text, thought: false, voiced: false });
     }
 
-    pub fn think(&mut self, text: &'static str, dur: f32) {
+    pub fn think(&mut self, text: impl Into<Cow<'static, str>>, dur: f32) {
         let start = self.last_line_end() + 0.15;
-        let dur = dur.max(crate::voice::duration(text) + 0.2);
+        let text = text.into();
+        let dur = dur.max(crate::voice::duration(&text) + 0.2);
         atlas::info!("line: ({text})");
-        self.lines.push(Line { start, dur, speaker: "", text: text.into(), thought: true, voiced: false });
+        self.lines.push(Line { start, dur, speaker: "", text, thought: true, voiced: false });
     }
 
     /// A line right now, regardless of the queue (barks, interruptions).
@@ -497,9 +572,19 @@ impl Play {
     }
 
     pub fn ask(&mut self, prompt: &'static str, options: &[&'static str]) {
+        self.ask_dyn(prompt.into(), options.iter().map(|&o| o.into()).collect());
+    }
+
+    /// A choice with built text (labels with numbers in them).
+    pub fn ask_dyn(&mut self, prompt: Cow<'static, str>, options: Vec<Cow<'static, str>>) {
         atlas::info!("choice: {prompt} {options:?}");
-        self.ask = Some(Ask { prompt, options: options.to_vec(), selected: 0, opened: self.t });
+        self.ask = Some(Ask { prompt, options, selected: 0, opened: self.t });
         self.answer = None;
+    }
+
+    /// A choice is open.
+    pub fn asking(&self) -> bool {
+        self.ask.is_some()
     }
 
     pub fn take_answer(&mut self) -> Option<usize> {
@@ -556,6 +641,7 @@ impl Play {
         let fwd = input.axis(Key::S, Key::W);
         let side = input.axis(Key::A, Key::D);
         let run = input.is_down(Key::LeftShift);
+        let block = self.combat && (input.is_mouse_down(MouseButton::Right) || input.is_down(Key::Q));
         let keys = [input.was_pressed(Key::Num1), input.was_pressed(Key::Num2), input.was_pressed(Key::Num3)];
         let (up, down, enter) = (input.was_pressed(Key::Up), input.was_pressed(Key::Down), input.was_pressed(Key::Enter));
 
@@ -606,12 +692,66 @@ impl Play {
         self.update_crowd(e.renderer(), w, sim, dt);
         self.drive_bodies(w, dt);
         self.separate();
-        if punch && self.control && self.player_goal.is_none() && self.ask.is_none() && let Some(b) = self.bodies.first_mut() {
-            b.attack();
+        if let Some(b) = self.bodies.first_mut() {
+            b.blocking = block && self.control && !b.out_cold();
+        }
+        if punch && !block && self.control && self.player_goal.is_none() && self.ask.is_none() && !self.bodies.is_empty() && !self.bodies[0].attacking() {
+            // Soft lock: turn to the nearest body in front of the camera.
+            let me = self.bodies[0].ch.pos;
+            let fwd = Vec3::new(self.cam_yaw.sin(), 0.0, self.cam_yaw.cos());
+            let target = self.bodies.iter().enumerate().skip(1).filter(|(_, b)| b.visible && !b.out_cold() && !b.seated).filter_map(|(i, b)| {
+                let d = Vec3::new(b.ch.pos.x - me.x, 0.0, b.ch.pos.z - me.z);
+                let len = d.length();
+                (len < 2.6 && d.normalize_or_zero().dot(fwd) > 0.35).then_some((i, len))
+            }).min_by(|a, b| a.1.total_cmp(&b.1));
+            if let Some((i, _)) = target {
+                let to = self.bodies[i].ch.pos;
+                self.bodies[0].ch.yaw = yaw_to(me, to);
+                // NPCs read a coming punch: some put their guard up.
+                let (t, seed) = (self.t, i as f32 * 1.37);
+                let tb = &mut self.bodies[i];
+                if self.combat && (tb.agent.is_some() || tb.hostile) && ((t * 7.3 + seed).sin() * 0.5 + 0.5) < 0.3 {
+                    tb.block_t = 0.7;
+                }
+            }
+            self.bodies[0].attack();
+        }
+        // Autopilot (recordings): hit back at whoever comes at the player.
+        if self.auto && self.combat && !self.bodies.is_empty() && !self.bodies[0].attacking() && !self.bodies[0].out_cold() {
+            let me = self.bodies[0].ch.pos;
+            let foe = self.bodies.iter().skip(1).filter(|b| b.visible && b.hostile && !b.out_cold()).map(|b| b.ch.pos).find(|p| p.distance(me) < 1.4);
+            if let Some(p) = foe {
+                self.bodies[0].ch.yaw = yaw_to(me, p);
+                self.bodies[0].attack();
+            }
         }
         let player = self.bodies.first().map(|b| b.ch.pos);
+        let now = self.t;
+        let combat = self.combat;
         for (i, b) in self.bodies.iter_mut().enumerate().filter(|(_, b)| b.visible) {
+            if combat {
+                b.cool -= dt;
+                if i > 0 {
+                    b.block_t -= dt;
+                    b.blocking = b.block_t > 0.0 && !b.out_cold();
+                }
+                if b.out_cold() {
+                    b.ko += dt;
+                    b.ch.react.hold();
+                    if i > 0 && b.ko > KO_TIME {
+                        b.revive(MAX_HP * 0.35);
+                    }
+                } else if now - b.hit_at > REGEN_AFTER {
+                    b.hp = (b.hp + REGEN * dt).min(MAX_HP);
+                }
+            }
             b.ch.update(&w.rigs, &w.lib, dt);
+            if b.blocking && !b.ch.react.down() {
+                let f = b.ch.forward();
+                let guard = b.ch.pos + Vec3::Y * 1.45 + f * 0.32;
+                b.ch.reach(&w.rigs, true, guard + Vec3::new(f.z, 0.0, -f.x) * 0.08, 0.9);
+                b.ch.reach(&w.rigs, false, guard - Vec3::new(f.z, 0.0, -f.x) * 0.08, 0.9);
+            }
             // Bystanders turn their heads to the player walking close by.
             if i > 0 && let Some(p) = player {
                 let near = 1.0 - atlas::math::smoothstep(2.0, 4.5, b.ch.pos.distance(p));
@@ -705,13 +845,16 @@ impl Play {
     }
 
     fn move_player(&mut self, w: &World, step: Vec2, dt: f32, run: bool) {
+        let ground_out = self.ground_out.filter(|_| w.areas.outdoors(self.bodies[0].ch.pos));
         let b = &mut self.bodies[0];
         if b.seated || b.attacking() || b.ch.react.down() {
             return;
         }
+        let step = if b.blocking { step * 0.35 } else { step };
+        let run = run && !b.blocking;
         let p = b.ch.pos;
         let np = self.walls.collide(Vec2::new(p.x + step.x, p.z + step.y), RADIUS);
-        b.ch.pos = Vec3::new(np.x, self.ground, np.y);
+        b.ch.pos = Vec3::new(np.x, ground_out.unwrap_or(self.ground), np.y);
         let want = step.x.atan2(step.y);
         b.ch.yaw += angle_diff(b.ch.yaw, want) * (dt * 10.0).min(1.0);
         b.ch.play(if run { Clip::Lib(Motion::Jog) } else { walk_clip(w, b.ch.rig) }, 0.2);
@@ -741,7 +884,15 @@ impl Play {
             b.goal = g;
         }
         let positions: Vec<Vec3> = self.bodies.iter().map(|b| b.ch.pos).collect();
-        let ground = self.ground;
+        let cold: Vec<bool> = self.bodies.iter().map(|b| b.out_cold() || !b.visible).collect();
+        let combat = self.combat;
+        let t_now = self.t;
+        let ground_out = self.ground_out;
+        let outdoors = |p: Vec2| w.areas.outdoors(Vec3::new(p.x, 0.0, p.y));
+        let ground_of = |p: Vec2| match ground_out {
+            Some(g) if outdoors(p) => g,
+            _ => self.ground,
+        };
         let walls = &self.walls;
         let hush = self.hush();
         let hushed = |p: Vec2| hush.is_some_and(|h| h.contains(p));
@@ -763,6 +914,13 @@ impl Play {
             if i == 0 && self.player_goal.is_none() {
                 continue;
             }
+            // Nobody to fight any more: stand down.
+            if let Goal::Brawl(j) = b.goal
+                && cold.get(j).copied().unwrap_or(true)
+            {
+                b.goal = Goal::Idle;
+                b.run = false;
+            }
             // Knocked down: lie there; mid-swing: finish it.
             if b.ch.react.down() || (b.attacking() && !matches!(b.goal, Goal::Brawl(_))) {
                 continue;
@@ -783,10 +941,11 @@ impl Play {
                 b.seated = false;
                 b.seat = None;
                 let to = match b.sat.take() {
-                    Some(s) => Vec3::new(s.stand.x, ground, s.stand.z),
+                    Some(s) => Vec3::new(s.stand.x, 0.0, s.stand.z),
                     None => b.ch.pos - b.ch.forward() * 0.6,
                 };
-                b.glide = Some(Glide { from: b.ch.pos, to: Vec3::new(to.x, ground, to.z), yaw_from: b.ch.yaw, yaw_to: b.ch.yaw, t: 0.0 });
+                let gy = ground_of(Vec2::new(to.x, to.z));
+                b.glide = Some(Glide { from: b.ch.pos, to: Vec3::new(to.x, gy, to.z), yaw_from: b.ch.yaw, yaw_to: b.ch.yaw, t: 0.0 });
                 b.ch.restart(b.idle, SEAT_GLIDE);
                 continue;
             }
@@ -825,7 +984,7 @@ impl Play {
                     if b.crowd || i == 0 {
                         np = walls.collide(np, RADIUS);
                     }
-                    b.ch.pos = Vec3::new(np.x, ground, np.y);
+                    b.ch.pos = Vec3::new(np.x, ground_of(np), np.y);
                     if d.length_squared() > 1e-6 {
                         b.ch.yaw += angle_diff(b.ch.yaw, d.x.atan2(d.y)) * (dt * 8.0).min(1.0);
                     }
@@ -857,8 +1016,17 @@ impl Play {
                 Goal::Brawl(j) => {
                     let o = positions.get(j).copied().unwrap_or(b.ch.pos);
                     b.ch.yaw += angle_diff(b.ch.yaw, yaw_to(b.ch.pos, o)) * (dt * 10.0).min(1.0);
-                    if !b.attacking() {
+                    // With health in play, fighters pace their swings (and
+                    // keep their guard up between them now and then).
+                    if !b.attacking() && (!combat || b.cool <= 0.0) && !b.blocking {
                         b.attack();
+                        let r = ((t_now * 13.7 + i as f32 * 2.1).sin() * 0.5 + 0.5).fract();
+                        b.cool = ATTACK_LEN + 0.25 + r * 0.9;
+                    } else if combat && !b.attacking() && b.block_t < -1.5 && ((t_now * 3.1 + i as f32).sin()) > 0.97 {
+                        b.block_t = 0.8;
+                    }
+                    if !b.attacking() && !b.blocking {
+                        b.ch.play(b.idle, 0.3);
                     }
                 }
                 Goal::Act(c) => b.ch.play(c, 0.3),
@@ -956,9 +1124,37 @@ impl Play {
             }
             self.bodies[a].strike_prev = points.clone();
         }
-        for (a, t, part, impact) in hits {
+        self.hits.clear();
+        for (a, t, part, mut impact) in hits {
+            // (`impact` is scaled down below when the target blocks.)
             self.bodies[a].hit_cool.push((t, HIT_COOLDOWN));
+            // A raised guard facing the swing soaks most of it.
+            let from = self.bodies[a].ch.pos - self.bodies[t].ch.pos;
+            let blocked = self.combat && self.bodies[t].blocking && self.bodies[t].ch.forward().dot(Vec3::new(from.x, 0.0, from.z).normalize_or_zero()) > 0.2;
+            if blocked {
+                impact.momentum *= 0.3;
+            }
+            let momentum = impact.momentum;
             let down = self.bodies[t].ch.take_hit(&w.rigs, part, &impact);
+            if self.combat {
+                let tb = &mut self.bodies[t];
+                let mut dmg = DAMAGE * momentum / 55.0 * if part == 0 { 1.5 } else { 1.0 };
+                if blocked {
+                    dmg *= 0.2;
+                }
+                if down {
+                    dmg += FALL_DAMAGE;
+                }
+                tb.hp -= dmg;
+                tb.hit_at = self.t;
+                let ko = tb.hp <= 0.0 && !tb.out_cold();
+                if ko {
+                    tb.hp = 0.0;
+                    tb.ko = 1e-3;
+                    tb.ch.react.fell(-from);
+                }
+                self.hits.push((a, t, ko));
+            }
             atlas::info!("hit: {a} -> {t} part {part}, {:.0} N·s{}", impact.momentum, if down { ", down" } else { "" });
             // The player throwing the first punch starts a fight in the sim
             // (the victim fights back, guards respond).
@@ -1047,7 +1243,7 @@ impl Play {
                 if matches!(a.activity.act, Act::Sleep | Act::OffDuty) {
                     continue;
                 }
-                let d = a.pos.distance(player);
+                let d = if self.vip.contains(&id) { -1.0 } else { a.pos.distance(player) };
                 if a.is_guard() { guards.push((d, id)) } else { inmates.push((d, id)) }
             }
             inmates.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -1132,6 +1328,13 @@ impl Play {
                 b.route = Route::default();
                 b.weapon = if rig == RIG_GUARD { Weapon::Baton } else { Weapon::Fist };
                 b.ch.react = Default::default();
+                b.hp = MAX_HP;
+                b.ko = 0.0;
+                b.held = false;
+                b.hostile = false;
+                b.looted = false;
+                b.hit_at = -100.0;
+                b.ch.tint = tint_of(seed);
                 sim.embody(id);
             }
         }
@@ -1151,7 +1354,7 @@ impl Play {
         let mut release = Vec::new();
         for i in 0..self.bodies.len() {
             let b = &self.bodies[i];
-            if !b.crowd || !b.visible {
+            if !b.crowd || !b.visible || b.held {
                 continue;
             }
             let (b_seat, b_waypoint, b_pos) = (b.seat, b.waypoint, b.ch.pos);
@@ -1269,6 +1472,7 @@ impl Play {
         self.cam_eye = self.cam_eye.lerp(eye, a);
         self.cam_target = self.cam_target.lerp(target, a);
         let fwd = (self.cam_target - self.cam_eye).normalize_or_zero();
+        self.cam_fwd = fwd;
         e.audio().set_listener(Listener { position: DVec3::from_vec3(self.cam_eye), forward: fwd, up: Vec3::Y });
         let r = e.renderer();
         r.set_camera(Camera { position: DVec3::from_vec3(self.cam_eye), forward: fwd, fov_y: 62f32.to_radians(), near: 0.05 });
@@ -1333,6 +1537,9 @@ impl Play {
             let hint_alpha = smooth((t - 2.5) / 0.6) * if self.ask.is_some() { 0.0 } else { 1.0 };
             ui.key_hints(&[(tr("hud.move"), "W A S D"), (tr("hud.look"), tr("hud.mouse")), (tr("hud.interact"), "E"), (tr("hud.run"), "Shift")], hint_alpha * 0.8);
         }
+        if self.combat && self.hud && self.show_hud {
+            self.health_bars(ui);
+        }
         // Subtitles and thoughts.
         let mut sub = None;
         let mut thought = None;
@@ -1353,7 +1560,8 @@ impl Play {
             ui.subtitle(speaker, text, a);
         }
         if let Some(a) = &self.ask {
-            ui.choices(a.prompt, &a.options, a.selected, smooth((t - a.opened) / 0.3));
+            let options: Vec<&str> = a.options.iter().map(|o| &**o).collect();
+            ui.choices(&a.prompt, &options, a.selected, smooth((t - a.opened) / 0.3));
         }
         if let Some(n) = self.note {
             ui.note(n, 1.0);
@@ -1361,21 +1569,83 @@ impl Play {
         ui.fade(self.fade);
         // Opening card: time and title.
         let card = (1.0 - smooth((t - 2.2) / 0.8)).min(smooth(t / 0.4));
-        if card > 0.0 {
+        if card > 0.0 && self.card {
             let f = ui.fonts;
             let al = (card * 255.0) as u8;
-            ui.centered(f.bold, 430.0, 34.0, crate::hud::ACCENT.with_alpha(al), self.time);
-            ui.centered(f.bold, 480.0, 72.0, Color::WHITE.with_alpha(al), self.title);
+            ui.centered(f.bold, 430.0, 34.0, crate::hud::ACCENT.with_alpha(al), &self.time);
+            ui.centered(f.bold, 480.0, 72.0, Color::WHITE.with_alpha(al), &self.title);
         }
         if self.done && self.done_t > 0.8 {
             let a = smooth((self.done_t - 0.8) / 0.8);
             let f = ui.fonts;
             let c = Color::WHITE.with_alpha((a * 255.0) as u8);
             ui.rect(0.0, 1080.0 * 0.70, ui.dw(), 130.0, Color::rgba(0, 0, 0, (a * 150.0) as u8));
-            ui.centered(f.bold, 1080.0 * 0.70 + 22.0, 46.0, c, &trf("scene.complete", &[("n", &(self.index + 1)), ("title", &self.title)]));
+            ui.centered(f.bold, 1080.0 * 0.70 + 22.0, 46.0, c, &trf("scene.complete", &[("n", &(self.index + 1)), ("title", &&*self.title)]));
             // Autoplay (and video mode) moves on by itself: no key hint.
             if !self.auto {
                 ui.centered(f.medium, 1080.0 * 0.70 + 84.0, 24.0, crate::hud::ACCENT.with_alpha((a * 255.0) as u8), tr("scene.press_n"));
+            }
+        }
+    }
+
+    /// Where a world point lands on the UI (virtual 1080-high pixels), if
+    /// in front of the camera.
+    pub fn to_screen(&self, ui: &Ui<'_>, p: Vec3) -> Option<(f32, f32)> {
+        let f = self.cam_fwd;
+        let right = f.cross(Vec3::Y).normalize_or_zero();
+        let up = right.cross(f);
+        let d = p - self.cam_eye;
+        let z = d.dot(f);
+        if z < 0.2 {
+            return None;
+        }
+        let th = (62f32.to_radians() * 0.5).tan();
+        let aspect = ui.dw() / 1080.0;
+        let (x, y) = (d.dot(right) / (z * th * aspect), d.dot(up) / (z * th));
+        Some(((x * 0.5 + 0.5) * ui.dw(), (0.5 - y * 0.5) * 1080.0))
+    }
+
+    /// The player's health, and bars over whoever was hit lately.
+    fn health_bars(&self, ui: &mut Ui<'_>) {
+        let Some(me) = self.bodies.first() else { return };
+        let show_me = me.hp < MAX_HP - 0.5 || self.t - me.hit_at < 8.0;
+        if show_me {
+            let (x, y, w) = (40.0, 1080.0 - 70.0, 360.0);
+            ui.rect(x - 4.0, y - 4.0, w + 8.0, 26.0, Color::rgba(0, 0, 0, 170));
+            let k = (me.hp / MAX_HP).clamp(0.0, 1.0);
+            let c = if k > 0.5 { Color::rgba(90, 200, 110, 230) } else if k > 0.25 { Color::rgba(230, 180, 60, 230) } else { Color::rgba(220, 70, 60, 240) };
+            ui.rect(x, y, w * k, 18.0, c);
+            let f = ui.fonts;
+            ui.text(f.bold, x, y - 34.0, 20.0, Color::WHITE, tr("hud.health"));
+        }
+        for b in self.bodies.iter().skip(1) {
+            if !b.visible || !(b.hostile || self.t - b.hit_at < 8.0) {
+                continue;
+            }
+            let Some((sx, sy)) = self.to_screen(ui, b.ch.pos + Vec3::Y * 2.05) else { continue };
+            let dist = (b.ch.pos - self.cam_eye).length();
+            if dist > 18.0 {
+                continue;
+            }
+            let w = 90.0;
+            ui.rect(sx - w * 0.5 - 2.0, sy - 2.0, w + 4.0, 11.0, Color::rgba(0, 0, 0, 160));
+            let k = (b.hp / MAX_HP).clamp(0.0, 1.0);
+            let c = if b.out_cold() { Color::rgba(120, 120, 120, 220) } else if b.hostile { Color::rgba(220, 70, 60, 230) } else { Color::rgba(230, 200, 90, 230) };
+            ui.rect(sx - w * 0.5, sy, w * k.max(0.02), 7.0, c);
+            if let Some(n) = b.name {
+                let f = ui.fonts;
+                ui.text(f.medium, sx - w * 0.5, sy - 26.0, 18.0, Color::WHITE, n);
+            }
+        }
+    }
+
+    /// Hands every body's agent back to the sim (before `dispose`, when the
+    /// sim lives on).
+    pub fn release_all(&self, sim: &mut Sim) {
+        for b in self.bodies.iter().skip(1) {
+            if let Some(id) = b.agent {
+                sim.pin(id, false);
+                sim.release(id);
             }
         }
     }
@@ -1389,6 +1659,14 @@ impl Play {
     pub fn auto_done_wait(&self) -> f32 {
         if self.busy() { 0.0 } else { self.done_t }
     }
+}
+
+/// Skin tone variety for crowd bodies (they all wear the hero's body).
+pub fn tint_of(seed: u32) -> [f32; 4] {
+    let k = (seed.wrapping_mul(2654435761) >> 24) as f32 / 255.0;
+    let tones = [[1.0, 1.0, 1.0], [0.62, 0.5, 0.42], [0.82, 0.72, 0.62], [0.42, 0.33, 0.27], [1.08, 1.0, 0.94]];
+    let t = tones[(k * tones.len() as f32) as usize % tones.len()];
+    [t[0], t[1], t[2], 1.0]
 }
 
 pub fn walk_clip(w: &World, rig: usize) -> Clip {

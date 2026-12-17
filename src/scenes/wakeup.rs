@@ -36,6 +36,8 @@ pub struct World {
     pub seat_offset: Vec3,
     pub inmate_offset: Vec3,
     pub areas: crate::areas::Areas,
+    /// Walkable compound (colliders, lockable doorways).
+    pub walk: crate::compound::Walk,
 }
 
 const BLACK_END: f32 = 3.8;
@@ -243,7 +245,7 @@ impl World {
         let inmate_offset = measure(RIG_INMATE);
         atlas::info!("seated hips offset {seat_offset:?}");
         minimap.label = "BLOCK 09";
-        Self { level, rigs, lib, minimap, sfx, seat_offset, inmate_offset, areas }
+        Self { level, rigs, lib, minimap, sfx, seat_offset, inmate_offset, areas, walk: Default::default() }
     }
 
     /// Feet origin putting the seated hips at `hips`, facing `yaw`.

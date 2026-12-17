@@ -1,5 +1,5 @@
 //! Scene 7, the night count: the night guard walks the row (and has heard
-//! about the player's day), Baek asks the question, the radio crackles,
+//! about the player's day), Walter asks the question, the radio crackles,
 //! lights out.
 
 use std::f32::consts::PI;
@@ -22,7 +22,7 @@ const WALK_Z: f32 = 2.2;
 pub struct Count {
     stage: u32,
     timer: f32,
-    baek: usize,
+    walter: usize,
     guard: usize,
 }
 
@@ -31,8 +31,8 @@ impl Count {
         p.night = true;
         p.spawn_player(r, w, sim, Vec3::new(0.62, 0.0, DOOR_Z), 0.0);
         p.cam_yaw = 0.5;
-        let id = cast(sim, Cast::Baek);
-        let baek = p.spawn_actor(r, w, sim, RIG_INMATE, id, tr("speaker.baek"), Vec3::new(PITCH + 0.62, 0.0, DOOR_Z), 0.0);
+        let id = cast(sim, Cast::Walter);
+        let walter = p.spawn_actor(r, w, sim, RIG_INMATE, id, tr("speaker.walter"), Vec3::new(PITCH + 0.62, 0.0, DOOR_Z), 0.0);
         let gid = cast(sim, Cast::NightGuard);
         let guard = p.spawn_actor(r, w, sim, RIG_GUARD, gid, tr("speaker.guard"), Vec3::new(12.5, 0.0, WALK_Z), -PI * 0.5);
         // The rest of the row, standing at their doors.
@@ -41,13 +41,13 @@ impl Count {
             p.bodies[i].goal = Goal::Idle;
         }
         p.control = false;
-        Self { stage: 0, timer: 0.0, baek, guard }
+        Self { stage: 0, timer: 0.0, walter, guard }
     }
 }
 
 impl Script for Count {
     fn update(&mut self, p: &mut Play, cx: &mut Cx<'_>, dt: f32) {
-        let (baek, guard) = (tr("speaker.baek"), tr("speaker.guard"));
+        let (walter, guard) = (tr("speaker.walter"), tr("speaker.guard"));
         self.timer += dt;
         match self.stage {
             0 => {
@@ -79,10 +79,10 @@ impl Script for Count {
             2 => {
                 if !p.busy() {
                     p.bodies[self.guard].goal = Goal::Go { pos: Vec3::new(-13.0, 0.0, WALK_Z), face: None };
-                    p.look_at = Some(head(p, self.baek));
-                    p.bodies[self.baek].goal = Goal::Look(head(p, 0));
-                    p.say(baek, tr("s7.baek.psst"), 2.2);
-                    p.say(baek, tr("s7.baek.ask"), 3.2);
+                    p.look_at = Some(head(p, self.walter));
+                    p.bodies[self.walter].goal = Goal::Look(head(p, 0));
+                    p.say(walter, tr("s7.walter.psst"), 2.2);
+                    p.say(walter, tr("s7.walter.ask"), 3.2);
                     self.stage = 3;
                 }
             }
@@ -99,11 +99,11 @@ impl Script for Count {
                     cx.story.in_on_it = Some(true);
                     cx.story.add_trust(1);
                     p.say(me, tr("s7.me.in"), 1.8);
-                    p.say(baek, tr("s7.baek.in"), 3.0);
+                    p.say(walter, tr("s7.walter.in"), 3.0);
                 } else {
                     cx.story.in_on_it = Some(false);
                     p.say(me, tr("s7.me.think"), 2.2);
-                    p.say(baek, tr("s7.baek.think"), 3.2);
+                    p.say(walter, tr("s7.walter.think"), 3.2);
                 }
                 self.stage = 5;
             }

@@ -122,11 +122,33 @@ class Geo:
         self.verts, self.uvs, self.cols, self.faces, self.smooth = [], [], [], [], []
 
 
+# Groups the player walks through in the game: their solid boxes become
+# colliders (assets/custom/prison/colliders.txt, src/compound.rs).
+WALK = {"bathhouse", "infirmary", "chapel", "library", "north_corridor", "industries", "control", "visitation", "segregation"}
+NO_COLLIDE = {"floor", "cellfloor", "paint_yellow", "paint_white", "lamp", "lamp_warm", "ceiling", "roof"}
+
+
+def walkable(group):
+    return group in WALK or (group.startswith("spine") and not group.startswith("spinegate"))
+
+
 class Scene:
     def __init__(self):
         self.buckets = {}
         self.cls = "ext"
         self.group = "site"
+        # (x0, z0, x1, z1, low) of solid boxes standing on a walked floor.
+        self.cols = set()
+        # Doorways the game may lock: (facility key, x0, z0, x1, z1).
+        self.doors = []
+        self.no_col = False
+
+    def collide(self, mat, x0, y0, z0, x1, y1, z1):
+        if self.no_col or mat in NO_COLLIDE or not walkable(self.group):
+            return
+        if y0 > 0.35 or y1 < 0.45 or x1 - x0 < 0.01 or z1 - z0 < 0.01:
+            return
+        self.cols.add((round(x0, 3), round(z0, 3), round(x1, 3), round(z1, 3), y1 < 1.3))
 
     def geo(self, mat):
         key = (mat, self.cls, self.group)
@@ -170,6 +192,7 @@ class Scene:
         """Axis-aligned box. Face bits: 1 -x, 2 +x, 4 -y, 8 +y, 16 -z, 32 +z."""
         x0, y0, z0 = (min(lo[i], hi[i]) for i in range(3))
         x1, y1, z1 = (max(lo[i], hi[i]) for i in range(3))
+        self.collide(mat, x0, y0, z0, x1, y1, z1)
         dx, dy, dz = (x1 - x0, 0, 0), (0, y1 - y0, 0), (0, 0, z1 - z0)
         mn = (x0, y0, z0)
         q = lambda o, u, v: self.quad(mat, o, u, v, shade, step, tile)
@@ -797,12 +820,12 @@ def spine(s):
         s.box("steel", (x1 - 0.15, 0.0, gz - 0.08), (x1, 3.0, gz + 0.08), 63)
         s.box("steel", (x0, 2.85, gz - 0.08), (x1, 3.0, gz + 0.08), 63)
         s.box("steel", (x0, 3.0, gz - 0.05), (x1, h, gz + 0.05), 63)
-        n = int((x1 - x0) / 0.14)
-        for i in range(1, n):
-            bx = x0 + (x1 - x0) * i / n
-            s.bar("bars", (bx, 0.0, gz), (bx, 2.85, gz), 0.028)
+        # Open by day: the barred leaf swung back against the west wall.
+        for i in range(1, 16):
+            bz = gz + 0.1 + 2.6 * i / 16
+            s.bar("bars", (x0 + 0.2, 0.0, bz), (x0 + 0.2, 2.85, bz), 0.028)
         for yy in (0.15, 1.1, 2.0):
-            s.box("bars", (x0, yy, gz - 0.035), (x1, yy + 0.06, gz + 0.035), 63)
+            s.box("bars", (x0 + 0.17, yy, gz + 0.1), (x0 + 0.23, yy + 0.06, gz + 2.7), 63)
         s.box("paint_yellow", (x0, 0.002, gz - 0.9), (x1, 0.006, gz - 0.8), 8)
         s.box("paint_yellow", (x0, 0.002, gz + 0.8), (x1, 0.006, gz + 0.9), 8)
     s.cls = "int"
@@ -875,7 +898,11 @@ def simple_building(s, f, inside="wall", floor="floor", band=("band", 1.2), wind
             if ya > 0.01:
                 window_unit(s, side, plane, a, b, ya, yb)
             elif b - a < 3.4 and f["key"] != "gatehouse":
-                door_leaf(s, side, plane, a, b, yb, door_mat)
+                door_leaf(s, side, plane, a, b, yb, door_mat, open_=f["key"] in WALK)
+            if ya <= 0.01 and f["key"] in WALK:
+                t = 0.35
+                rect = {0: (plane - t, a, plane + t, b), 1: (plane - t, a, plane + t, b), 2: (a, plane - t, b, plane + t), 3: (a, plane - t, b, plane + t)}[side]
+                s.doors.append((f["key"],) + rect)
     # Floor slabs between storeys.
     s.cls = "int"
     for st in range(1, storeys):
@@ -884,13 +911,21 @@ def simple_building(s, f, inside="wall", floor="floor", band=("band", 1.2), wind
         s.box("floor", (x0, y - 0.3, z0), (x1, y, z1), 8)
 
 
-def door_leaf(s, side, plane, a, b, top, mat="steel"):
+def door_leaf(s, side, plane, a, b, top, mat="steel", open_=False):
+    """A steel door in the opening `a..b`; `open_` slides it aside (along the
+    wall, outside) so the doorway is clear."""
     out = {0: -1, 1: 1, 2: -1, 3: 1}[side]
     d = plane + out * 0.18
 
     def at(al, y, dd):
         return (dd, y, al) if side < 2 else (al, y, dd)
 
+    if open_:
+        w = b - a
+        s.box(mat, at(b + 0.05, 0.0, d - 0.03), at(b + 0.05 + w, top, d + 0.03), 63)
+        s.box("dark", at(b + 0.05 + w * 0.3, 1.5, d - 0.035), at(b + 0.05 + w * 0.45, 1.9, d + 0.035), 63)
+        s.box("steel", at(a - 0.1, top, d - 0.06), at(b + w + 0.15, top + 0.12, d + 0.06), 63)
+        return
     s.box(mat, at(a, 0.0, d - 0.03), at(b, top, d + 0.03), 63)
     s.box("dark", at(a + (b - a) * 0.3, 1.5, d - 0.035), at(a + (b - a) * 0.45, 1.9, d + 0.035), 63)
     s.box("steel", at(a - 0.1, top, d - 0.06), at(b + 0.1, top + 0.12, d + 0.06), 63)
@@ -938,14 +973,15 @@ def facilities(s):
     simple_building(s, seg, inside="wall", band=("band", 1.2), windows=[2])
     s.cls = "fine"
     cz = (seg["z0"] + seg["z1"]) / 2
-    for i in range(13):
+    cells = int((seg["x1"] - seg["x0"] - 2.0) // 2.9)
+    for i in range(cells):
         xx = seg["x0"] + 1.0 + i * 2.9
         for zz in (cz - 1.6, cz + 1.6):
             s.box("plaster", (xx, 0.0, min(zz, zz + (-1 if zz < cz else 1) * 0.2)), (xx + 0.2, 3.2, max(zz, zz + (-1 if zz < cz else 1) * 0.2)), 63)
             s.box("steel", (xx + 0.8, 0.0, zz - 0.04), (xx + 1.8, 2.1, zz + 0.04), 63)
             s.box("dark", (xx + 1.15, 1.05, zz - 0.05), (xx + 1.45, 1.15, zz + 0.05), 63)
             s.box("glass", (xx + 1.22, 1.5, zz - 0.05), (xx + 1.38, 1.85, zz + 0.05), 63)
-        if i < 12:
+        if i < cells - 1:
             for zz0, zz1 in ((seg["z0"], cz - 1.6), (cz + 1.6, seg["z1"])):
                 s.box("plaster", (xx + 0.2, 0.0, zz0), (xx + 2.9, 3.2, zz1), 4 | 8 | 1 | 2) if False else None
     for zz0, zz1 in ((seg["z0"], cz - 1.6), (cz + 1.6, seg["z1"])):
@@ -956,7 +992,13 @@ def facilities(s):
     nc = by["north_corridor"]
     s.group = "north_corridor"
     s.cls = "int"
-    room(s, (nc["x0"], 0.0, nc["z0"]), (nc["x1"], nc["h"], nc["z1"]), 0.2, walls=[[], [(197.0, 199.2, 0.0, 2.8)], [(-16.0, -13.0, 0.0, 2.8), (5.0, 7.5, 0.0, 2.8)], []], band=("band", 1.2), foot=P.GROUND - 0.1)
+    south = [(a, b2, 0.0, 2.8) for f in P.FACILITIES for side, a, b2 in doors_of(f) if side == 3 and abs(f["z1"] - 196.0) < 0.01]
+    room(s, (nc["x0"], 0.0, nc["z0"]), (nc["x1"], nc["h"], nc["z1"]), 0.2, walls=[[], [(197.0, 199.2, 0.0, 2.8)], south, []], band=("band", 1.2), foot=P.GROUND - 0.1)
+    s.cls = "int"
+    for xx in range(-46, 14, 6):
+        s.box("lamp", (xx - 0.8, nc["h"] - 0.05, 197.95), (xx + 0.8, nc["h"], 198.25), 63)
+    s.box("paint_yellow", (nc["x0"], 0.002, 198.05), (nc["x1"], 0.006, 198.15), 8)
+    programs(s, by)
     # Industries: tall shed, sawtooth roof lights, machine rows.
     ind = by["industries"]
     simple_building(s, ind, inside="concrete", floor="floor", band=("yellow", 1.0), windows=[2, 3, 1])
@@ -1028,6 +1070,118 @@ def facilities(s):
         s.box("concrete", (px - 0.2, 0.0, ad["z1"] + 3.5), (px + 0.2, 3.6, ad["z1"] + 3.9), 63 & ~4)
     for i, fx in enumerate((14.0, 19.0, 24.0)):
         s.cyl("stainless", (fx, 0.0, ad["z1"] + 9.0), (fx, 11.0 - abs(i - 1) * 1.5, ad["z1"] + 9.0), 0.06, 8)
+
+
+def chair(s, x, z, face):
+    """A plain chair whose seat faces `face` (+1 north, -1 south)."""
+    s.box("wood", (x - 0.22, 0.44, z - 0.22), (x + 0.22, 0.48, z + 0.22), 63)
+    for lx, lz in ((x - 0.19, z - 0.19), (x + 0.16, z - 0.19), (x - 0.19, z + 0.16), (x + 0.16, z + 0.16)):
+        s.box("steel", (lx, 0.0, lz), (lx + 0.03, 0.44, lz + 0.03), 63 & ~4)
+    bz = z - face * 0.22
+    s.box("wood", (x - 0.22, 0.48, min(bz, bz - face * 0.04)), (x + 0.22, 0.95, max(bz, bz - face * 0.04)), 63)
+
+
+def table(s, x0, z0, x1, z1, top="wood", h=0.76):
+    s.box(top, (x0, h - 0.05, z0), (x1, h, z1), 63)
+    for lx, lz in ((x0 + 0.05, z0 + 0.05), (x1 - 0.1, z0 + 0.05), (x0 + 0.05, z1 - 0.1), (x1 - 0.1, z1 - 0.1)):
+        s.box("steel", (lx, 0.0, lz), (lx + 0.05, h - 0.05, lz + 0.05), 63 & ~4)
+
+
+def shelf(s, x0, z0, x1, z1, h=2.1, seed=0):
+    """A bookcase: a wooden carcass with rows of books (spines in a few
+    colors) on four shelves."""
+    s.box("wood", (x0, 0.0, z0), (x1, h, z1), 63 & ~4)
+    along_x = x1 - x0 > z1 - z0
+    n = 4
+    for k in range(n):
+        y = 0.12 + k * (h - 0.2) / n
+        a0, a1 = (x0, x1) if along_x else (z0, z1)
+        a = a0 + 0.05
+        i = 0
+        while a < a1 - 0.08:
+            w = 0.03 + 0.04 * hash01(seed, k, i)
+            hb = 0.2 + 0.12 * hash01(seed, i, k, 3)
+            mat = ("orange", "green", "curtain", "dark", "linen", "paint_white")[int(hash01(seed, k, i, 7) * 6) % 6]
+            if along_x:
+                zf = z1 + 0.002 if z1 - z0 < 0.5 else z0
+                s.box(mat, (a, y, z0 - 0.003), (a + w, y + hb, z1 + 0.003), 1 | 2 | 8 | 16 | 32)
+            else:
+                s.box(mat, (x0 - 0.003, y, a), (x1 + 0.003, y + hb, a + w), 1 | 2 | 8 | 16 | 32)
+            a += w + 0.004
+            i += 1
+
+
+def programs(s, by):
+    """The chapel, the library and the visiting room: shells from the plan,
+    their furniture here."""
+    # Chapel: pews in two banks facing south, an altar on a step, a cross.
+    c = by["chapel"]
+    simple_building(s, c, inside="plaster", floor="floor", band=("wood", 1.0), windows=[0, 1])
+    s.cls = "fine"
+    cx = (c["x0"] + c["x1"]) / 2
+    s.box("wood", (c["x0"] + 1.0, 0.0, c["z0"] + 0.3), (c["x1"] - 1.0, 0.25, c["z0"] + 3.0), 63 & ~4)
+    s.box("linen", (cx - 1.0, 0.25, c["z0"] + 1.0), (cx + 1.0, 1.15, c["z0"] + 1.8), 63 & ~4)
+    s.box("wood", (cx - 0.06, 1.6, c["z0"] + 0.32), (cx + 0.06, 3.6, c["z0"] + 0.42), 63)
+    s.box("wood", (cx - 0.6, 3.0, c["z0"] + 0.32), (cx + 0.6, 3.12, c["z0"] + 0.42), 63)
+    s.box("wood", (cx + 1.8, 0.25, c["z0"] + 2.2), (cx + 2.3, 1.35, c["z0"] + 2.6), 63 & ~4)
+    z = c["z0"] + 4.5
+    while z < c["z1"] - 2.5:
+        for a, b in ((c["x0"] + 0.6, cx - 0.7), (cx + 0.7, c["x1"] - 0.6)):
+            s.box("wood", (a, 0.42, z), (b, 0.47, z + 0.45), 63)
+            s.box("wood", (a, 0.47, z + 0.4), (b, 0.95, z + 0.47), 63)
+            for xx in (a, b - 0.06):
+                s.box("wood", (xx, 0.0, z), (xx + 0.06, 0.95, z + 0.47), 63 & ~4)
+        z += 1.15
+    s.box("curtain", (c["x0"] + 0.5, 0.002, c["z0"] + 3.2), (c["x1"] - 0.5, 0.006, c["z1"] - 1.5), 8) if False else None
+    s.box("orange", (cx - 0.6, 0.003, c["z0"] + 3.2), (cx + 0.6, 0.007, c["z1"] - 1.2), 8)
+    for zz in (c["z0"] + 5.0, c["z0"] + 10.0, c["z0"] + 15.0):
+        s.box("lamp_warm", (cx - 0.3, c["h"] - 0.9, zz - 0.3), (cx + 0.3, c["h"] - 0.7, zz + 0.3), 63)
+        s.cyl("steel", (cx, c["h"] - 0.7, zz), (cx, c["h"], zz), 0.01, 4)
+
+    # Library: bookcases along the walls and in rows, reading tables, the
+    # clerk's desk by the door, the law shelf.
+    lb = by["library"]
+    simple_building(s, lb, inside="wall", floor="floor", band=("green", 1.0), windows=[0])
+    s.cls = "fine"
+    shelf(s, lb["x0"] + 0.02, lb["z0"] + 0.5, lb["x0"] + 0.4, lb["z1"] - 1.0, seed=1)
+    shelf(s, lb["x1"] - 0.4, lb["z0"] + 0.5, lb["x1"] - 0.02, lb["z1"] - 4.0, seed=2)
+    for i, zz in enumerate((lb["z0"] + 2.0, lb["z0"] + 4.6, lb["z0"] + 7.2)):
+        shelf(s, lb["x0"] + 1.6, zz, lb["x1"] - 1.6, zz + 0.4, h=1.8, seed=10 + i)
+    for zz in (lb["z0"] + 10.5, lb["z0"] + 13.5):
+        table(s, lb["x0"] + 1.8, zz, lb["x1"] - 1.8, zz + 1.0)
+        for xx in (lb["x0"] + 2.5, (lb["x0"] + lb["x1"]) / 2, lb["x1"] - 2.5):
+            chair(s, xx, zz - 0.45, 1)
+            chair(s, xx, zz + 1.45, -1)
+    s.box("wood", (lb["x1"] - 3.2, 0.0, lb["z1"] - 2.6), (lb["x1"] - 1.0, 1.05, lb["z1"] - 1.9), 63 & ~4)
+    s.box("dark", (lb["x1"] - 2.6, 1.05, lb["z1"] - 2.5), (lb["x1"] - 2.1, 1.4, lb["z1"] - 2.2), 63)
+    for zz in (lb["z0"] + 5.0, lb["z0"] + 12.0):
+        s.box("lamp", ((lb["x0"] + lb["x1"]) / 2 - 1.2, lb["h"] - 0.06, zz - 0.15), ((lb["x0"] + lb["x1"]) / 2 + 1.2, lb["h"], zz + 0.15), 63)
+
+    # Visiting room: a counter down the middle with glass between the
+    # booths; inmates sit on the west side, visitors on the east.
+    v = by["visitation"]
+    simple_building(s, v, inside="wall", floor="floor", band=("band", 1.2), windows=[2, 3])
+    s.cls = "fine"
+    mx = (v["x0"] + v["x1"]) / 2 + 1.0
+    s.box("concrete", (mx - 0.35, 0.0, v["z0"] + 0.8), (mx + 0.35, 0.9, v["z1"] - 0.8), 63 & ~4)
+    s.box("stainless", (mx - 0.45, 0.9, v["z0"] + 0.8), (mx + 0.45, 0.94, v["z1"] - 0.8), 63)
+    s.box("glass", (mx - 0.02, 0.94, v["z0"] + 0.8), (mx + 0.02, 2.6, v["z1"] - 0.8), 63)
+    n = 6
+    span = (v["z1"] - v["z0"] - 1.6) / n
+    for i in range(n + 1):
+        zz = v["z0"] + 0.8 + i * span
+        s.box("plaster", (mx - 0.9, 0.0, zz - 0.04), (mx + 0.9, 2.0, zz + 0.04), 63)
+    for i in range(n):
+        zz = v["z0"] + 0.8 + (i + 0.5) * span
+        for xx, d in ((mx - 0.8, -1), (mx + 0.8, 1)):
+            s.cyl("steel", (xx, 0.0, zz), (xx, 0.45, zz), 0.04, 6)
+            s.box("orange" if d < 0 else "curtain", (xx - 0.2, 0.45, zz - 0.2), (xx + 0.2, 0.5, zz + 0.2), 63)
+            s.box("dark", (mx + d * 0.42, 1.2, zz + 0.3), (mx + d * 0.47, 1.45, zz + 0.38), 63)
+    # Visitors' side is shut off: a wall with a locked door.
+    s.box("plaster", (mx + 0.9, 0.0, v["z0"]), (mx + 0.95, v["h"], v["z1"]), 63) if False else None
+    for zz in (v["z0"] + 2.5, v["z0"] + 5.4, v["z0"] + 8.3):
+        s.box("lamp", (mx - 3.0, v["h"] - 0.06, zz - 0.15), (mx - 1.0, v["h"], zz + 0.15), 63)
+        s.box("lamp", (mx + 1.0, v["h"] - 0.06, zz - 0.15), (mx + 3.0, v["h"], zz + 0.15), 63)
 
 
 # --- courts, perimeter, ground -----------------------------------------------------
@@ -1323,8 +1477,12 @@ def ground(s):
     s.box("paint_white", (wx - 3, gy + 28, wz - 3), (wx + 3, gy + 29.5, wz + 3), 63)
 
 
+SCENE = None
+
+
 def build():
-    s = Scene()
+    global SCENE
+    s = SCENE = Scene()
     for b in P.BLOCKS:
         if not b["rust"]:
             cell_house(s, b)
@@ -1334,7 +1492,33 @@ def build():
     fields(s)
     perimeter(s)
     ground(s)
+    locks(s)
     return s.buckets
+
+
+def locks(s):
+    """Doors the player never walks through: the other cell houses (seen
+    from the corridor), the sally port to the gatehouse."""
+    x0, x1 = P.SPINE["x0"], P.SPINE["x1"]
+    for b in P.BLOCKS:
+        if b["rust"]:
+            continue
+        z = b["z0"] + 5.0
+        a, c = z - P.SPINE_DOOR_W / 2, z + P.SPINE_DOOR_W / 2
+        s.cols.add((x0 - 0.3, a, x0, c, False) if b["side"] == "W" else (x1, a, x1 + 0.3, c, False))
+    s.cols.add((16.8, 214.9, 20.4, 215.4, False))
+
+
+def write_colliders(path):
+    """Collider boxes and lockable doorways for the game, one per line:
+    `box x0 z0 x1 z1 low` / `door key x0 z0 x1 z1`."""
+    s = SCENE
+    full = {c[:4] for c in s.cols if not c[4]}
+    cols = sorted(c for c in s.cols if not (c[4] and c[:4] in full))
+    lines = [f"box {x0:.3f} {z0:.3f} {x1:.3f} {z1:.3f} {int(low)}" for (x0, z0, x1, z1, low) in cols]
+    lines += [f"door {k} {a:.3f} {b:.3f} {c:.3f} {d:.3f}" for (k, a, b, c, d) in s.doors]
+    Path(path).write_text("\n".join(lines) + "\n")
+    return len(s.cols), len(s.doors)
 
 
 if __name__ == "__main__":

@@ -31,16 +31,16 @@ pub struct Mess {
     pub service_door: Vec3,
     pub exit: Vec3,
     pub patrol: Vec<Vec3>,
-    /// The seat the player takes, and Baek's across from it.
+    /// The seat the player takes, and Walter's across from it.
     pub player_seat: usize,
-    pub baek_seat: usize,
+    pub walter_seat: usize,
 }
 
 pub struct Laundry {
     /// Stand points in front of the six dryers, west to east.
     pub dryers: [Vec3; 6],
     pub cart: Vec3,
-    pub baek: Vec3,
+    pub walter: Vec3,
     pub exit: Vec3,
     pub patrol: Vec<Vec3>,
 }
@@ -277,9 +277,9 @@ fn mess_hall(b: &mut Builder, k: &Kit, x: &Extra, p: &Props) -> Mess {
         b.solid(k.concrete, Vec3::new(a, 5.0, -4.6), Vec3::new(c, 5.2, -4.1));
     }
 
-    // Player at the middle table's south side, Baek across.
+    // Player at the middle table's south side, Walter across.
     let player_seat = seats.iter().position(|s| (s.hips.x - 39.0).abs() < 0.1 && (s.hips.z - (7.0 - 0.66)).abs() < 0.1).expect("seat");
-    let baek_seat = seats.iter().position(|s| (s.hips.x - 39.0).abs() < 0.1 && (s.hips.z - (7.0 + 0.66)).abs() < 0.1).expect("seat");
+    let walter_seat = seats.iter().position(|s| (s.hips.x - 39.0).abs() < 0.1 && (s.hips.z - (7.0 + 0.66)).abs() < 0.1).expect("seat");
     Mess {
         seats,
         counter: Vec3::new(44.9, 0.0, 7.0),
@@ -287,7 +287,7 @@ fn mess_hall(b: &mut Builder, k: &Kit, x: &Extra, p: &Props) -> Mess {
         exit: Vec3::new(22.6, 0.0, 6.0),
         patrol: vec![Vec3::new(24.5, 0.0, 4.25), Vec3::new(43.5, 0.0, 4.25), Vec3::new(43.5, 0.0, 9.75), Vec3::new(24.5, 0.0, 9.75)],
         player_seat,
-        baek_seat,
+        walter_seat,
     }
 }
 
@@ -595,7 +595,7 @@ fn laundry(b: &mut Builder, k: &Kit, x: &Extra, p: &Props) -> Laundry {
     Laundry {
         dryers,
         cart: Vec3::new(24.0, 0.0, 23.6),
-        baek: Vec3::new(33.0, 0.0, 25.0),
+        walter: Vec3::new(33.0, 0.0, 25.0),
         exit: Vec3::new(29.5, 0.0, 20.3),
         patrol: vec![Vec3::new(24.0, 0.0, 30.0), Vec3::new(36.0, 0.0, 30.0), Vec3::new(36.0, 0.0, 28.0), Vec3::new(30.0, 0.0, 23.4), Vec3::new(24.0, 0.0, 28.0)],
     }
@@ -661,7 +661,7 @@ fn yard(b: &mut Builder, k: &Kit, p: &Props) -> Yard {
         }
     }
 
-    // Bench for Baek: concrete pedestals, enamel slats.
+    // Bench for Walter: concrete pedestals, enamel slats.
     if !p.place(b, "yard_bench", Vec3::new(5.0, gy, -9.15), 0.0) {
         for px in [3.8f32, 6.2] {
             b.solid_shaded(k.concrete, Vec3::new(px - 0.12, gy, -9.35), Vec3::new(px + 0.12, gy + 0.4, -8.95), &gs);

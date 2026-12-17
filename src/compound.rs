@@ -143,3 +143,39 @@ pub fn load(r: &mut Renderer, a: &mut Assets, k: &Kit) -> Option<StaticBatch> {
     info!("prison compound: {count} meshes");
     Some(batch)
 }
+
+/// Where the player can walk in the Blender-built part (the main corridor
+/// north of the crash gate and the facilities off it): wall and furniture
+/// boxes, and doorways the game can lock (`tools/building/compound.py`
+/// writes them next to the GLB).
+#[derive(Default)]
+pub struct Walk {
+    pub boxes: Vec<crate::level::Aabb>,
+    /// (facility key, doorway).
+    pub doors: Vec<(String, crate::level::Aabb)>,
+}
+
+impl Walk {
+    pub fn load(a: &Assets) -> Self {
+        let text = match a.read("custom/prison/colliders.txt") {
+            Ok(b) => String::from_utf8_lossy(&b).into_owned(),
+            Err(e) => {
+                warn!("prison compound colliders: {e} (run tools/blender/prison.py)");
+                return Self::default();
+            }
+        };
+        let mut w = Self::default();
+        for line in text.lines() {
+            let f: Vec<&str> = line.split_whitespace().collect();
+            let num = |i: usize| f.get(i).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+            let rect = |o: usize| crate::level::Aabb { min: atlas::math::Vec2::new(num(o), num(o + 1)), max: atlas::math::Vec2::new(num(o + 2), num(o + 3)), low: false };
+            match f.first() {
+                Some(&"box") if f.len() >= 6 => w.boxes.push(crate::level::Aabb { low: f[5] == "1", ..rect(1) }),
+                Some(&"door") if f.len() >= 6 => w.doors.push((f[1].to_owned(), rect(2))),
+                _ => {}
+            }
+        }
+        info!("prison compound: {} colliders, {} doors", w.boxes.len(), w.doors.len());
+        w
+    }
+}

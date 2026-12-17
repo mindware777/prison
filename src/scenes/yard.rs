@@ -1,4 +1,4 @@
-//! Scene 6, the yard: Baek's plan. What Baek says depends on what became
+//! Scene 6, the yard: Walter's plan. What Walter says depends on what became
 //! of the package; he hands over a note with the clue, and the player
 //! studies the way out (tower, wire, utility building). Staring at the
 //! fence is something the yard guards can see.
@@ -14,14 +14,14 @@ use crate::sim::Sim;
 use crate::sim::events::{EventDesc, EventKind};
 use crate::story::Package;
 
-const BAEK: u32 = 1;
+const WALTER: u32 = 1;
 const VIEW: u32 = 10;
 const VIEW_KEYS: [&str; 3] = ["s6.think.tower", "s6.think.wire", "s6.think.building"];
 
 pub struct Clue {
     stage: u32,
     timer: f32,
-    baek: usize,
+    walter: usize,
     studying: Option<usize>,
     studied: u8,
 }
@@ -31,9 +31,9 @@ impl Clue {
         let y = &w.areas.yard;
         p.ground = y.ground;
         p.spawn_player(r, w, sim, y.start, yaw_to(y.start, y.bench.stand));
-        let id = cast(sim, Cast::Baek);
-        let baek = p.spawn_actor(r, w, sim, RIG_INMATE, id, tr("speaker.baek"), y.bench.stand, y.bench.yaw);
-        p.sit_now(w, baek, y.bench);
+        let id = cast(sim, Cast::Walter);
+        let walter = p.spawn_actor(r, w, sim, RIG_INMATE, id, tr("speaker.walter"), y.bench.stand, y.bench.yaw);
+        p.sit_now(w, walter, y.bench);
         p.crowd = Some(CrowdCfg {
             places: vec![sim.places.yard],
             max_inmates: 20,
@@ -45,20 +45,20 @@ impl Clue {
             ground: y.ground,
             bounds: (Vec2::new(-30.0, -20.5), Vec2::new(30.0, -5.0)),
         });
-        // Talk from the front of the bench (Baek faces the fence, −z).
-        p.spots.push(Spot { id: BAEK, pos: y.bench.stand - Vec3::new(0.0, 0.0, 0.4), radius: 1.6, label: tr("s6.spot.baek"), on: true });
+        // Talk from the front of the bench (Walter faces the fence, −z).
+        p.spots.push(Spot { id: WALTER, pos: y.bench.stand - Vec3::new(0.0, 0.0, 0.4), radius: 1.6, label: tr("s6.spot.walter"), on: true });
         for (i, (stand, _)) in y.views.iter().enumerate() {
             p.spots.push(Spot { id: VIEW + i as u32, pos: *stand, radius: 1.6, label: tr("s6.spot.view"), on: false });
         }
-        p.objective = Some(Obj { title: tr("s6.obj"), hint: tr("s6.obj_hint"), items: vec![(tr("s6.item.baek"), false)] });
-        Self { stage: 0, timer: 0.0, baek, studying: None, studied: 0 }
+        p.objective = Some(Obj { title: tr("s6.obj"), hint: tr("s6.obj_hint"), items: vec![(tr("s6.item.walter"), false)] });
+        Self { stage: 0, timer: 0.0, walter, studying: None, studied: 0 }
     }
 }
 
 impl Script for Clue {
     fn update(&mut self, p: &mut Play, cx: &mut Cx<'_>, dt: f32) {
         let y = &cx.w.areas.yard;
-        let baek = tr("speaker.baek");
+        let walter = tr("speaker.walter");
         self.timer += dt;
         let used = p.take_used();
         match self.stage {
@@ -66,26 +66,26 @@ impl Script for Clue {
                 if self.timer > 2.6 && self.timer - dt <= 2.6 {
                     p.think(tr("s6.think.sky"), 2.8);
                 }
-                if used == Some(BAEK) {
-                    p.enable(BAEK, false);
+                if used == Some(WALTER) {
+                    p.enable(WALTER, false);
                     tick_item(p, 0);
                     p.control = false;
-                    p.look_at = Some(head(p, self.baek));
+                    p.look_at = Some(head(p, self.walter));
                     let key = match cx.story.package {
-                        Package::Carried => "s6.baek.carried",
-                        Package::Hidden => "s6.baek.hidden",
+                        Package::Carried => "s6.walter.carried",
+                        Package::Hidden => "s6.walter.hidden",
                         Package::Confiscated => {
                             cx.story.add_trust(-1);
-                            "s6.baek.confiscated"
+                            "s6.walter.confiscated"
                         }
-                        Package::None => "s6.baek.none",
+                        Package::None => "s6.walter.none",
                     };
-                    p.say(baek, tr(key), 3.6);
+                    p.say(walter, tr(key), 3.6);
                     if cx.story.trust <= 0 {
-                        p.say(baek, tr("s6.baek.doubt"), 3.2);
+                        p.say(walter, tr("s6.walter.doubt"), 3.2);
                     }
-                    p.say(baek, tr("s6.baek.tomorrow"), 3.0);
-                    p.say(baek, tr("s6.baek.note"), 2.6);
+                    p.say(walter, tr("s6.walter.tomorrow"), 3.0);
+                    p.say(walter, tr("s6.walter.note"), 2.6);
                     self.stage = 1;
                 }
             }
@@ -101,7 +101,7 @@ impl Script for Clue {
                     p.control = true;
                     p.think(tr("s6.think.study"), 2.8);
                     let mut items: Vec<(&'static str, bool)> = vec![(tr("s6.item.tower"), false), (tr("s6.item.wire"), false), (tr("s6.item.building"), false)];
-                    items.insert(0, (tr("s6.item.baek"), true));
+                    items.insert(0, (tr("s6.item.walter"), true));
                     p.objective = Some(Obj { title: tr("s6.obj2"), hint: tr("s6.obj2_hint"), items });
                     for i in 0..3 {
                         p.enable(VIEW + i, true);
@@ -145,9 +145,9 @@ impl Script for Clue {
                 }
             _ => {}
         }
-        // Baek watches the fence.
+        // Walter watches the fence.
         if self.stage < 1 {
-            p.bodies[self.baek].goal = Goal::Sit(y.bench);
+            p.bodies[self.walter].goal = Goal::Sit(y.bench);
         }
     }
 }

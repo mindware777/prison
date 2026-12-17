@@ -9,11 +9,11 @@
 //! - `PRISON_VIDEO_SCENES=1-7`  which scenes (1-based, inclusive)
 //! - `PRISON_VIDEO_CRF=23`      x264 quality (lower is better)
 //! - `PRISON_VIDEO_HUD=0`       hide the HUD (clean plates)
-//! - `PRISON_VIEWER=1`        record the character viewer instead (viewer.mp4,
-//!                              plays itself: every motion on a turntable)
+//! - `PRISON_VIEWER=1`          record the character viewer instead (viewer.mp4,
+//!   plays itself: every motion on a turntable)
 //! - `PRISON_VIDEO_FRAMES=N`    debugging: stop after N frames and also save
-//!                              the last one as `still.png` (lossless), e.g.
-//!                              with `PRISON_CAM` pinning the camera on a spot
+//!   the last one as `still.png` (lossless), e.g. with `PRISON_CAM` pinning
+//!   the camera on a spot
 //!
 //! Rendering speed doesn't matter: a slow frame is still 1/fps of game
 //! time, so the video plays at full speed however long it takes to make.
@@ -91,6 +91,8 @@ pub enum Shot {
     End,
     /// The character viewer (`PRISON_VIEWER`).
     Viewer,
+    /// The campaign (`PRISON_CAMPAIGN`).
+    Campaign,
 }
 
 struct Encoder {
@@ -162,6 +164,7 @@ impl Recorder {
             let name = match shot {
                 Shot::Scene(i) => format!("scene_{:02}.mp4", i + 1),
                 Shot::Viewer => "viewer.mp4".to_owned(),
+                Shot::Campaign => "campaign.mp4".to_owned(),
                 _ => "end.mp4".to_owned(),
             };
             let path = self.dir.join(&name);

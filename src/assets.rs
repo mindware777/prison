@@ -54,8 +54,6 @@ pub const CHARACTER_TEXTURES: u32 = 2048;
 
 /// Material assignments use stable Blender object names, independent of
 /// primitive order and shared by rigid models and skinned outfits.
-/// Skin, Eye and Fiber come back with workflow steps 4–6 (eyes, hair
-/// cards, painted skin); no current character uses them.
 #[allow(dead_code)]
 #[derive(Clone, Copy)]
 pub enum Surface {
@@ -67,6 +65,8 @@ pub enum Surface {
     /// Skin shading before the textures exist (workflow step 6): a flat
     /// color with this roughness, no maps on disk.
     SkinPlain([f32; 4], f32),
+    /// Baked color and ORM (including scalp occlusion), flat normal.
+    SkinMapped([f32; 4]),
     /// Eyeball: `{name}_color.png` under a glassy cornea (catchlights).
     Eye,
 }
@@ -128,6 +128,12 @@ impl Assets {
                     let normal = r.flat_normal().map_err(|e| e.to_string())?;
                     let orm = r.uniform_orm(1.0, roughness, 0.0).map_err(|e| e.to_string())?;
                     r.create_skin_material(color, white, normal, orm)
+                }
+                Surface::SkinMapped(color) => {
+                    let texture = upload("color")?;
+                    let orm = upload("orm")?;
+                    let normal = r.flat_normal().map_err(|e| e.to_string())?;
+                    r.create_skin_material(color, texture, normal, orm)
                 }
                 Surface::Pbr(color) => {
                     let texture = Some(upload("color")?);

@@ -321,6 +321,8 @@ objs = make_objects(buckets)
 print(f"built {len(objs)} objects in {time.time() - t0:.1f} s")
 if mode == "game":
     export_game(objs)
+    nc, nd = C.write_colliders(OUT / "colliders.txt")
+    print(f"wrote {OUT / 'colliders.txt'}: {nc} boxes, {nd} doors")
     assign_looks(objs)
     bpy.ops.wm.save_as_mainfile(filepath=str(OUT / "prison.blend"))
     print(f"wrote {OUT / 'prison.glb'}")

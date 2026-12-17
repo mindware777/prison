@@ -15,6 +15,8 @@
 //! - `sim`        the prison population (every inmate and guard, LOD'd)
 //! - `story`      choices and consequences across scenes
 //! - `scenes`     scene table, scene 1, and scenes 2–7 on shared gameplay
+//! - `campaign`   the full game: free roam on the prison clock, nights in
+//!   the cell, the story, escape routes and endings
 //!
 //! Text comes from `lang/en.lang` (built in); other languages are packs
 //! downloaded from the options screen.
@@ -22,6 +24,7 @@
 mod arch;
 mod areas;
 mod assets;
+mod campaign;
 mod character;
 mod compound;
 mod font;
@@ -52,7 +55,8 @@ use atlas::dev::DevUi;
 use atlas::{AppDesc, Engine, Game, Key, info};
 
 use assets::Assets;
-use character::{Library, Rig, Skeleton};
+use campaign::Campaign;
+use character::Library;
 use hud::{ACCENT, DIM, Fonts, Ui};
 use options::{Menu, Options};
 use scenes::wakeup::{RIG_GUARD, RIG_INMATE, RIG_PLAYER, WakeUp, World};
@@ -71,6 +75,8 @@ enum Active {
     End(f32),
     /// Character viewer (a test stage, see `scenes::viewer`).
     Viewer(Box<Viewer>),
+    /// The full game after the prologue.
+    Campaign(Box<Campaign>),
 }
 
 /// Menus drawn over the title or a scene (which is frozen meanwhile).
@@ -98,6 +104,9 @@ struct Prison {
     timescale: f32,
     /// Bake mode: the pack is written, quit on the first frame.
     baked: bool,
+    /// Playing the prologue (scenes 1–7) of a new game: the scenes run on
+    /// into each other and then into the campaign.
+    prologue: bool,
     #[cfg(feature = "video")]
     recorder: Option<video::Recorder>,
 }
@@ -186,8 +195,8 @@ pub fn autoplay() -> bool {
 /// character viewer.
 fn main_menu() -> &'static [&'static str] {
     match data() {
-        Data::Pack(_) => &["menu.start", "menu.options", "menu.quit"],
-        _ => &["menu.start", "menu.viewer", "menu.options", "menu.quit"],
+        Data::Pack(_) => &["menu.continue", "menu.start", "menu.skip_prologue", "menu.demo", "menu.options", "menu.quit"],
+        _ => &["menu.continue", "menu.start", "menu.skip_prologue", "menu.demo", "menu.viewer", "menu.options", "menu.quit"],
     }
 }
 
@@ -209,14 +218,8 @@ impl Game for Prison {
         };
         let r = e.renderer();
         let lib = Library::load(r, &assets)?;
-        let mut rigs = Vec::new();
-        rigs.push(character::player_rig(r, &assets, &lib)?);
-        let (inmate, inmate_lod) = character::load_inmate_lod(r, &assets, [0.9, 0.42, 0.12], "inmate")?;
-        rigs.push(Rig::new(inmate, &lib, Skeleton::Biped, 1.72));
-        rigs[RIG_INMATE].lod = inmate_lod;
-        let (guard, guard_lod) = character::load_guard_lod(r, &assets)?;
-        rigs.push(Rig::new(guard, &lib, Skeleton::Mixamo, 1.83));
-        rigs[RIG_GUARD].lod = guard_lod;
+        // The whole cast wears the hero (character_art hero04).
+        let rigs = vec![character::player_rig(r, &assets, &lib)?, character::cast_rig(r, &assets, &lib, false)?, character::cast_rig(r, &assets, &lib, true)?];
         const _: () = assert!(RIG_PLAYER == 0 && RIG_INMATE == 1 && RIG_GUARD == 2);
         let kit = arch::Kit::load(r, &assets);
         let compound = compound::load(r, &mut assets, &kit);
@@ -225,7 +228,8 @@ impl Game for Prison {
         let areas = areas::build(r, &kit, &props);
         let sfx = sfx::Sfx::load(&assets);
         voice::init(&assets);
-        let world = World::new(level, areas, rigs, lib, sfx, r);
+        let mut world = World::new(level, areas, rigs, lib, sfx, r);
+        world.walk = compound::Walk::load(&assets);
         let start = std::env::var("PRISON_SCENE").ok().and_then(|s| s.parse::<usize>().ok());
         let mut game = Self {
             world,
@@ -239,6 +243,7 @@ impl Game for Prison {
             timescale: std::env::var("PRISON_TIMESCALE").ok().and_then(|v| v.parse::<f32>().ok()).unwrap_or(1.0),
             story: Story::default(),
             baked: false,
+            prologue: false,
             #[cfg(feature = "video")]
             recorder: None,
         };
@@ -269,6 +274,8 @@ impl Game for Prison {
             game.hud = c.hud;
             if env_flag("PRISON_VIEWER") {
                 game.open_viewer(e);
+            } else if env_flag("PRISON_CAMPAIGN") {
+                game.open_campaign(e, campaign_start());
             } else {
                 game.go(e, c.first.min(SCENES.len() - 1));
             }
@@ -276,6 +283,8 @@ impl Game for Prison {
         }
         if env_flag("PRISON_VIEWER") {
             game.open_viewer(e);
+        } else if env_flag("PRISON_CAMPAIGN") {
+            game.open_campaign(e, campaign_start());
         } else if let Some(i) = start {
             game.go(e, i);
         }
@@ -316,6 +325,16 @@ impl Game for Prison {
                 *t += dt;
                 title_backdrop(e, &self.world);
             }
+            Active::Campaign(c) => {
+                if !frozen {
+                    c.update(e, &self.world, &mut self.sim, dt);
+                }
+                if c.quit {
+                    self.back_to_title(e);
+                } else if let Active::Campaign(c) = &mut self.active {
+                    c.draw(e, &self.world);
+                }
+            }
             Active::Viewer(v) => {
                 // Video mode: one pass through every motion.
                 if video_on() && v.lap {
@@ -336,7 +355,14 @@ impl Game for Prison {
             Active::Play(s) => s.done().then(|| s.done_for()),
             _ => None,
         };
-        if !frozen && (env_flag("PRISON_CHAIN") || video_on()) && finished.is_some_and(|t| t > 3.0) {
+        if !frozen && self.prologue && finished.is_some_and(|t| t > 3.0) {
+            if self.index + 1 >= SCENES.len() {
+                let s = Campaign::from_story(&self.story);
+                self.open_campaign(e, s);
+            } else {
+                self.go(e, self.index + 1);
+            }
+        } else if !frozen && (env_flag("PRISON_CHAIN") || video_on()) && finished.is_some_and(|t| t > 3.0) {
             #[cfg(feature = "video")]
             let next = match video::config() {
                 Some(c) if self.index >= c.last => SCENES.len(),
@@ -348,7 +374,7 @@ impl Game for Prison {
         }
         // The population follows the player (the scene syncs its body).
         if !frozen
-            && matches!(self.active, Active::WakeUp(_) | Active::Play(_))
+            && matches!(self.active, Active::WakeUp(_) | Active::Play(_) | Active::Campaign(_))
             && let Some(p) = self.sim.agent(self.sim.player())
         {
             let focus = Focus { pos: p.pos, place: Some(p.loc.place()) };
@@ -361,6 +387,7 @@ impl Game for Prison {
                 Active::WakeUp(_) | Active::Play(_) => video::Shot::Scene(self.index),
                 Active::End(_) => video::Shot::End,
                 Active::Viewer(_) => video::Shot::Viewer,
+                Active::Campaign(_) => video::Shot::Campaign,
                 _ => video::Shot::None,
             };
             rec.frame(e, shot);
@@ -384,6 +411,21 @@ impl Game for Prison {
         }
         if ui.button("character viewer") {
             self.open_viewer(e);
+        }
+        if ui.button("campaign (skip prologue)") {
+            self.open_campaign(e, campaign::state::State::new(1));
+        }
+        if let Active::Campaign(c) = &mut self.active {
+            ui.text("campaign", c.dev_text());
+            if ui.button("+1 hour") {
+                c.dev_skip(&mut self.sim, 60);
+            }
+            if ui.button("+4 hours") {
+                c.dev_skip(&mut self.sim, 240);
+            }
+            if ui.button("+20 cigarettes") {
+                c.s.add("cig", 20);
+            }
         }
         if ui.button("restart scene") {
             self.overlay = None;
@@ -460,6 +502,20 @@ impl Prison {
         if matches!(self.active, Active::Viewer(_)) {
             return;
         }
+        // The campaign: no scene skipping.
+        if matches!(self.active, Active::Campaign(_)) {
+            let input = e.input();
+            if input.was_pressed(Key::Escape) {
+                self.overlay = Some(Overlay::Pause(Menu::new(4)));
+            }
+            if input.was_pressed(Key::F1) {
+                self.hud = !self.hud;
+            }
+            if input.was_pressed(Key::F3) {
+                self.sim_overlay = !self.sim_overlay;
+            }
+            return;
+        }
         let input = e.input();
         if input.was_pressed(Key::Escape) {
             match self.active {
@@ -503,7 +559,21 @@ impl Prison {
                     return;
                 }
                 match m.update(e).map(|i| main_menu()[i]) {
-                    Some("menu.start") => self.go(e, 0),
+                    Some("menu.start") => {
+                        self.prologue = true;
+                        self.go(e, 0);
+                        self.prologue = true;
+                    }
+                    Some("menu.continue") => match Campaign::load(e) {
+                        Some(s) => self.open_campaign(e, s),
+                        None => {
+                            self.prologue = true;
+                            self.go(e, 0);
+                            self.prologue = true;
+                        }
+                    },
+                    Some("menu.skip_prologue") => self.open_campaign(e, campaign::state::State::new(std::process::id())),
+                    Some("menu.demo") => self.go(e, 0),
                     Some("menu.viewer") => self.open_viewer(e),
                     Some("menu.options") => self.overlay = Some(Overlay::Options(Box::new(Options::new(e)), false)),
                     Some("menu.quit") => e.quit(),
@@ -539,6 +609,7 @@ impl Prison {
             Active::WakeUp(s) => s.dispose(e.renderer()),
             Active::Play(s) => s.dispose(e.renderer()),
             Active::Viewer(v) => v.dispose(e.renderer()),
+            Active::Campaign(c) => c.dispose(e, &mut self.sim),
             other => self.active = other,
         }
     }
@@ -558,7 +629,17 @@ impl Prison {
         }
     }
 
+    fn open_campaign(&mut self, e: &mut Engine, s: campaign::state::State) {
+        e.audio().stop_all(0.4);
+        self.drop_scene(e);
+        self.overlay = None;
+        self.prologue = false;
+        info!("campaign: day {} {}", s.day(), campaign::night::clock(s.now));
+        self.active = Active::Campaign(Box::new(Campaign::new(e, &self.world, &mut self.sim, s)));
+    }
+
     fn back_to_title(&mut self, e: &mut Engine) {
+        self.prologue = false;
         e.audio().stop_all(0.4);
         self.drop_scene(e);
         self.active = Active::Title(0.0);
@@ -569,7 +650,9 @@ impl Prison {
         // Every scene starts from silence, with the prison as it is at
         // that hour and the story so far (defaults for skipped scenes).
         e.audio().stop_all(0.4);
+        let prologue = self.prologue;
         self.drop_scene(e);
+        self.prologue = prologue;
         self.overlay = None;
         self.index = index.min(SCENES.len());
         if self.index == 0 {
@@ -610,6 +693,7 @@ impl Prison {
                     v.draw_ui(&mut u);
                 }
             }
+            Active::Campaign(c) => c.draw_ui(&mut u, hud, &self.sim),
             Active::Title(t) => {
                 let a = |from: f32| ((*t - from) / 1.2).clamp(0.0, 1.0);
                 u.fade(0.55);
@@ -671,6 +755,26 @@ impl Prison {
             sim_overlay::draw(&mut u, &self.sim);
         }
     }
+}
+
+/// Where `PRISON_CAMPAIGN` starts: a save (`PRISON_CAMPAIGN=save`), or a
+/// new campaign, optionally at `PRISON_CAMPAIGN_AT="day,hh:mm"` with
+/// `PRISON_CAMPAIGN_SET="flag,key=3,…"` applied (debugging).
+fn campaign_start() -> campaign::state::State {
+    use campaign::state::State;
+    let mut s = State::new(7);
+    if let Some((d, t)) = std::env::var("PRISON_CAMPAIGN_AT").ok().and_then(|v| v.split_once(',').map(|(a, b)| (a.to_owned(), b.to_owned()))) {
+        let day: u32 = d.trim().parse().unwrap_or(2);
+        let (h, m) = t.split_once(':').map_or((6, 0), |(h, m)| (h.trim().parse().unwrap_or(6), m.trim().parse().unwrap_or(0)));
+        s.now = day as f64 * sim::clock::DAY + sim::clock::hm(h, m);
+    }
+    for item in std::env::var("PRISON_CAMPAIGN_SET").unwrap_or_default().split(',').map(str::trim).filter(|x| !x.is_empty()) {
+        match item.split_once('=') {
+            Some((k, v)) => s.set(k, v.parse().unwrap_or(0)),
+            None => s.flag(item),
+        }
+    }
+    s
 }
 
 /// The end screen's recap of the player's choices.

@@ -22,6 +22,9 @@ from pathlib import Path
 
 import bpy
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import game_uv  # noqa: E402
+
 args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 if not args:
     raise SystemExit("usage: blender -b <file.blend> -P export_character.py -- <out.glb> [multires level]")
@@ -37,6 +40,7 @@ if not meshes:
 
 # Rest pose: the bind shape, and pose drivers see no bend.
 rig.data.pose_position = "REST"
+bpy.context.view_layer.update()
 for ob in meshes:
     for m in ob.modifiers:
         if m.type in {"SMOOTH", "CORRECTIVE_SMOOTH", "LAPLACIANSMOOTH"}:
@@ -44,7 +48,60 @@ for ob in meshes:
         if m.type == "MULTIRES" and level is not None:
             m.levels = min(level, m.total_levels)
     if ob.data.shape_keys:
+        # Keep what the keys add at rest (fitting keys such as "Lid fit");
+        # pose-driven ones are at zero in the rest pose.
+        mix = [k.co.copy() for k in ob.shape_key_add(name="__rest", from_mix=True).data]
         ob.shape_key_clear()
+        for v, co in zip(ob.data.vertices, mix):
+            v.co = co
+
+# UDIM-style tiles packed into one atlas (as bake_character.py bakes it).
+for ob in meshes:
+    game_uv.pack(ob)
+
+# ATLAS culls back faces even for glTF doubleSided materials. Duplicate
+# only the single-sided ribbon groom. Keep weights, UVs and scalp normals.
+def two_sided_cards(mesh):
+    import bmesh
+    bm = bmesh.new()
+    bm.from_mesh(mesh)
+    normals = [None] * len(mesh.vertices)
+    for loop, normal in zip(mesh.loops, mesh.corner_normals):
+        normals[loop.vertex_index] = normal.vector[:]
+    source = bm.verts.layers.int.new("card_source")
+    for v in bm.verts:
+        v[source] = v.index
+    dup = bmesh.ops.duplicate(bm, geom=list(bm.faces))
+    for face in dup["geom"]:
+        if isinstance(face, bmesh.types.BMFace):
+            face.normal_flip()
+    bm.verts.index_update()
+    directions = [normals[v[source]] for v in bm.verts]
+    bm.verts.layers.int.remove(source)
+    bm.to_mesh(mesh)
+    bm.free()
+    mesh.update()
+    mesh.normals_split_custom_set_from_vertices(directions)
+
+
+for ob in meshes:
+    if ob.name == "hair" and ob.data.uv_layers.get("Strand atlas"):
+        two_sided_cards(ob.data)
+
+# Parts parented to a bone (eyes on the head) become skinned to that bone:
+# the game's characters are skinned meshes only.
+for ob in meshes:
+    if ob.parent_type == "BONE" and ob.parent_bone:
+        bone = ob.parent_bone
+        world = ob.matrix_world.copy()
+        ob.parent_type = "OBJECT"
+        ob.parent_bone = ""
+        ob.matrix_world = world
+        vg = ob.vertex_groups.get(bone) or ob.vertex_groups.new(name=bone)
+        vg.add(range(len(ob.data.vertices)), 1.0, "REPLACE")
+        mod = ob.modifiers.new("Rigify", "ARMATURE")
+        mod.object = rig
+        print(f"export_character: {ob.name}: skinned to {bone}")
 
 # glTF-friendly materials. The engine reads neither KHR_texture_transform nor a tint mixed into
 # the color texture, so a shared UV Mapping scale is baked into the mesh's UVs, and a

@@ -38,7 +38,7 @@ pub enum Stop {
 
 #[derive(Clone, Debug)]
 pub struct Story {
-    /// How much Baek trusts the player (−2..3).
+    /// How much Walter trusts the player (−2..3).
     pub trust: i32,
     /// How closely the guards watch the player (0..1); the guards' memory
     /// is seeded from it at the start of each scene.

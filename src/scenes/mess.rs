@@ -1,5 +1,5 @@
-//! Scenes 2 and 3, the mess hall at breakfast: meeting Baek, then the
-//! fight between Moon and Kwak. The crowd around the player is the
+//! Scenes 2 and 3, the mess hall at breakfast: meeting Walter, then the
+//! fight between Moran and Lenny. The crowd around the player is the
 //! simulated population (block 9 eats first); the fight goes through the
 //! simulation too, so witnesses shout and the mess guards respond on their
 //! own.
@@ -50,29 +50,29 @@ const SEAT: u32 = 2;
 pub struct Breakfast {
     stage: u32,
     timer: f32,
-    baek: usize,
+    walter: usize,
 }
 
 impl Breakfast {
     pub fn new(p: &mut Play, r: &mut Renderer, w: &World, sim: &mut Sim) -> Self {
         let m = &w.areas.mess;
         p.spawn_player(r, w, sim, Vec3::new(23.6, 0.0, 6.0), FRAC_PI_2);
-        let id = cast(sim, Cast::Baek);
-        let bs = m.seats[m.baek_seat];
-        let baek = p.spawn_actor(r, w, sim, RIG_INMATE, id, tr("speaker.baek"), bs.stand, bs.yaw);
-        p.sit_now(w, baek, bs);
-        p.crowd = Some(crowd(w, sim, vec![m.player_seat, m.baek_seat]));
+        let id = cast(sim, Cast::Walter);
+        let bs = m.seats[m.walter_seat];
+        let walter = p.spawn_actor(r, w, sim, RIG_INMATE, id, tr("speaker.walter"), bs.stand, bs.yaw);
+        p.sit_now(w, walter, bs);
+        p.crowd = Some(crowd(w, sim, vec![m.player_seat, m.walter_seat]));
         p.spots.push(Spot { id: TRAY, pos: m.counter, radius: 1.5, label: tr("s2.spot.tray"), on: true });
         p.spots.push(Spot { id: SEAT, pos: m.seats[m.player_seat].stand, radius: 1.3, label: tr("s2.spot.sit"), on: false });
         p.objective = Some(Obj { title: tr("s2.obj"), hint: tr("s2.obj_hint"), items: vec![(tr("s2.item.tray"), false), (tr("s2.item.seat"), false), (tr("s2.item.talk"), false)] });
-        Self { stage: 0, timer: 0.0, baek }
+        Self { stage: 0, timer: 0.0, walter }
     }
 }
 
 impl Script for Breakfast {
     fn update(&mut self, p: &mut Play, cx: &mut Cx<'_>, dt: f32) {
         let m = &cx.w.areas.mess;
-        let baek = tr("speaker.baek");
+        let walter = tr("speaker.walter");
         self.timer += dt;
         let used = p.take_used();
         match self.stage {
@@ -99,15 +99,15 @@ impl Script for Breakfast {
             }
             2 => {
                 if p.is_seated(0) {
-                    p.look_at = Some(head(p, self.baek));
+                    p.look_at = Some(head(p, self.walter));
                     self.timer = 0.0;
                     self.stage = 3;
                 }
             }
             3 => {
                 if self.timer > 0.8 {
-                    p.say(baek, tr("s2.baek.new"), 2.6);
-                    p.say(baek, tr("s2.baek.stay"), 3.2);
+                    p.say(walter, tr("s2.walter.new"), 2.6);
+                    p.say(walter, tr("s2.walter.stay"), 3.2);
                     self.stage = 4;
                 }
             }
@@ -125,26 +125,26 @@ impl Script for Breakfast {
                         cx.story.mess_talk = Some(MessTalk::AskedWho);
                         cx.story.add_trust(1);
                         p.say(me, tr("s2.me.who"), 2.0);
-                        p.say(baek, tr("s2.baek.who1"), 3.2);
-                        p.say(baek, tr("s2.baek.who2"), 3.4);
+                        p.say(walter, tr("s2.walter.who1"), 3.2);
+                        p.say(walter, tr("s2.walter.who2"), 3.4);
                     }
                     1 => {
                         cx.story.mess_talk = Some(MessTalk::Ignored);
                         p.think(tr("s2.think.ignore"), 2.4);
-                        p.say(baek, tr("s2.baek.ignore"), 3.4);
+                        p.say(walter, tr("s2.walter.ignore"), 3.4);
                     }
                     _ => {
                         cx.story.mess_talk = Some(MessTalk::AskedEscape);
                         cx.story.add_trust(2);
                         p.say(me, tr("s2.me.escape"), 2.4);
-                        p.say(baek, tr("s2.baek.escape1"), 3.0);
+                        p.say(walter, tr("s2.walter.escape1"), 3.0);
                         // Said too loud: the nearest guard heard something.
                         let pos = p.player().pos;
                         if let Some(g) = nearest_guard(cx.sim, cx.sim.places.mess, pos) {
                             Play::suspect(cx.sim, g, 0.2);
                             p.say(tr("speaker.guard"), tr("s2.guard.escape"), 2.6);
                         }
-                        p.say(baek, tr("s2.baek.escape2"), 3.4);
+                        p.say(walter, tr("s2.walter.escape2"), 3.4);
                     }
                 }
                 tick_item(p, 2);
@@ -152,7 +152,7 @@ impl Script for Breakfast {
             }
             6 => {
                 if !p.busy() {
-                    p.say(baek, tr("s2.baek.eat"), 2.6);
+                    p.say(walter, tr("s2.walter.eat"), 2.6);
                     self.stage = 7;
                 }
             }
@@ -174,11 +174,11 @@ pub struct Fight {
     stage: u32,
     timer: f32,
     fight_t: f32,
-    baek: usize,
-    moon: usize,
-    kwak: usize,
-    moon_id: AgentId,
-    kwak_id: AgentId,
+    walter: usize,
+    moran: usize,
+    lenny: usize,
+    moran_id: AgentId,
+    lenny_id: AgentId,
     event: Option<EventId>,
     choice: Option<FightChoice>,
     door_seen: bool,
@@ -192,33 +192,33 @@ impl Fight {
         p.sit_now(w, 0, ps);
         p.player_goal = Some(Goal::Sit(ps));
         p.control = false;
-        let id = cast(sim, Cast::Baek);
-        let bs = m.seats[m.baek_seat];
-        let baek = p.spawn_actor(r, w, sim, RIG_INMATE, id, tr("speaker.baek"), bs.stand, bs.yaw);
-        p.sit_now(w, baek, bs);
-        // Moon and Kwak across the aisle, at the next table.
+        let id = cast(sim, Cast::Walter);
+        let bs = m.seats[m.walter_seat];
+        let walter = p.spawn_actor(r, w, sim, RIG_INMATE, id, tr("speaker.walter"), bs.stand, bs.yaw);
+        p.sit_now(w, walter, bs);
+        // Moran and Lenny across the aisle, at the next table.
         let (ms, ks) = (seat_near(&m.seats, 34.0, 7.66), seat_near(&m.seats, 34.0, 6.34));
-        let moon_id = cast(sim, Cast::Moon);
-        let kwak_id = cast(sim, Cast::Kwak);
-        let moon = p.spawn_actor(r, w, sim, RIG_INMATE, moon_id, tr("speaker.moon"), m.seats[ms].stand, m.seats[ms].yaw);
-        p.sit_now(w, moon, m.seats[ms]);
-        let kwak = p.spawn_actor(r, w, sim, RIG_INMATE, kwak_id, tr("speaker.kwak"), m.seats[ks].stand, m.seats[ks].yaw);
-        p.sit_now(w, kwak, m.seats[ks]);
-        p.crowd = Some(crowd(w, sim, vec![m.player_seat, m.baek_seat, ms, ks]));
+        let moran_id = cast(sim, Cast::Moran);
+        let lenny_id = cast(sim, Cast::Lenny);
+        let moran = p.spawn_actor(r, w, sim, RIG_INMATE, moran_id, tr("speaker.moran"), m.seats[ms].stand, m.seats[ms].yaw);
+        p.sit_now(w, moran, m.seats[ms]);
+        let lenny = p.spawn_actor(r, w, sim, RIG_INMATE, lenny_id, tr("speaker.lenny"), m.seats[ks].stand, m.seats[ks].yaw);
+        p.sit_now(w, lenny, m.seats[ks]);
+        p.crowd = Some(crowd(w, sim, vec![m.player_seat, m.walter_seat, ms, ks]));
         p.spots.push(Spot { id: DOOR, pos: m.service_door - Vec3::new(0.0, 0.0, 0.9), radius: 1.4, label: tr("s3.spot.door"), on: false });
-        p.look_at = Some(head(p, moon));
-        Self { stage: 0, timer: 0.0, fight_t: 0.0, baek, moon, kwak, moon_id, kwak_id, event: None, choice: None, door_seen: false }
+        p.look_at = Some(head(p, moran));
+        Self { stage: 0, timer: 0.0, fight_t: 0.0, walter, moran, lenny, moran_id, lenny_id, event: None, choice: None, door_seen: false }
     }
 
     fn fighting(&self, cx: &Cx<'_>) -> bool {
-        cx.sim.agent(self.moon_id).is_some_and(|a| a.activity.act == Act::Fight) || cx.sim.agent(self.kwak_id).is_some_and(|a| a.activity.act == Act::Fight)
+        cx.sim.agent(self.moran_id).is_some_and(|a| a.activity.act == Act::Fight) || cx.sim.agent(self.lenny_id).is_some_and(|a| a.activity.act == Act::Fight)
     }
 }
 
 impl Script for Fight {
     fn update(&mut self, p: &mut Play, cx: &mut Cx<'_>, dt: f32) {
         let m = &cx.w.areas.mess;
-        let (baek, me) = (tr("speaker.baek"), tr("speaker.me"));
+        let (walter, me) = (tr("speaker.walter"), tr("speaker.me"));
         self.timer += dt;
         if p.take_used() == Some(DOOR) && !self.door_seen {
             // Poking around the kitchen door: anyone facing it sees it.
@@ -234,32 +234,32 @@ impl Script for Fight {
         match self.stage {
             0 => {
                 if self.timer > 1.2 {
-                    p.say(baek, tr("s3.baek.look"), 3.0);
-                    p.say(baek, tr("s3.baek.moon"), 3.0);
+                    p.say(walter, tr("s3.walter.look"), 3.0);
+                    p.say(walter, tr("s3.walter.moran"), 3.0);
                     self.stage = 1;
                 }
             }
             1 => {
                 if !p.busy() {
-                    // Moon gets up and goes for Kwak.
-                    let k = p.bodies[self.kwak].ch.pos;
-                    p.bodies[self.moon].goal = Goal::Go { pos: Vec3::new(k.x, 0.0, k.z - 1.1), face: Some(0.0) };
-                    p.shout(tr("speaker.moon"), tr("s3.moon.owe"), 2.6);
-                    p.look_at = Some(head(p, self.kwak));
+                    // Moran gets up and goes for Lenny.
+                    let k = p.bodies[self.lenny].ch.pos;
+                    p.bodies[self.moran].goal = Goal::Go { pos: Vec3::new(k.x, 0.0, k.z - 1.1), face: Some(0.0) };
+                    p.shout(tr("speaker.moran"), tr("s3.moran.owe"), 2.6);
+                    p.look_at = Some(head(p, self.lenny));
                     self.timer = 0.0;
                     self.stage = 2;
                 }
             }
             2 => {
-                if p.bodies[self.moon].arrived() || self.timer > 4.0 {
-                    self.event = cx.sim.force_fight(self.moon_id, self.kwak_id);
-                    cx.sim.force_fight(self.kwak_id, self.moon_id);
-                    p.bodies[self.moon].goal = Goal::Brawl(self.kwak);
-                    p.bodies[self.kwak].goal = Goal::Brawl(self.moon);
-                    p.shout(tr("speaker.kwak"), tr("s3.kwak.hit"), 2.2);
+                if p.bodies[self.moran].arrived() || self.timer > 4.0 {
+                    self.event = cx.sim.force_fight(self.moran_id, self.lenny_id);
+                    cx.sim.force_fight(self.lenny_id, self.moran_id);
+                    p.bodies[self.moran].goal = Goal::Brawl(self.lenny);
+                    p.bodies[self.lenny].goal = Goal::Brawl(self.moran);
+                    p.shout(tr("speaker.lenny"), tr("s3.lenny.hit"), 2.2);
                     // The player gets up.
                     let ps = m.seats[m.player_seat];
-                    p.player_goal = Some(Goal::Go { pos: ps.stand, face: Some(yaw_to(ps.stand, p.bodies[self.moon].ch.pos)) });
+                    p.player_goal = Some(Goal::Go { pos: ps.stand, face: Some(yaw_to(ps.stand, p.bodies[self.moran].ch.pos)) });
                     self.timer = 0.0;
                     self.fight_t = 0.0;
                     self.stage = 3;
@@ -276,7 +276,7 @@ impl Script for Fight {
             }
             4 => {
                 let Some(a) = p.take_answer() else { return };
-                let mid = (p.bodies[self.moon].ch.pos + p.bodies[self.kwak].ch.pos) * 0.5;
+                let mid = (p.bodies[self.moran].ch.pos + p.bodies[self.lenny].ch.pos) * 0.5;
                 let choice = [FightChoice::BrokeUp, FightChoice::Joined, FightChoice::Snooped, FightChoice::Watched][a.min(3)];
                 self.choice = Some(choice);
                 cx.story.fight = Some(choice);
@@ -288,8 +288,8 @@ impl Script for Fight {
                     }
                     FightChoice::Joined => {
                         let player = cx.sim.player();
-                        cx.sim.force_fight(player, self.moon_id);
-                        p.player_goal = Some(Goal::Brawl(self.moon));
+                        cx.sim.force_fight(player, self.moran_id);
+                        p.player_goal = Some(Goal::Brawl(self.moran));
                         p.bodies[0].run = true;
                         p.shout(me, tr("s3.me.join"), 2.2);
                         // Every guard in the room saw that.
@@ -320,7 +320,7 @@ impl Script for Fight {
                         cx.sim.end_fight(e);
                         p.shout(tr("speaker.guard"), tr("bark.break_it_up"), 2.4);
                     }
-                    for i in [self.moon, self.kwak] {
+                    for i in [self.moran, self.lenny] {
                         p.bodies[i].goal = Goal::Go { pos: m.exit, face: None };
                         p.bodies[i].run = false;
                     }
@@ -349,23 +349,23 @@ impl Script for Fight {
                     p.enable(DOOR, false);
                     p.player_goal = Some(Goal::Sit(ps));
                     p.control = false;
-                    p.look_at = Some(head(p, self.baek));
+                    p.look_at = Some(head(p, self.walter));
                     let key = match self.choice {
                         Some(FightChoice::BrokeUp) => {
                             cx.story.add_trust(-1);
-                            "s3.baek.broke"
+                            "s3.walter.broke"
                         }
                         Some(FightChoice::Joined) => {
                             cx.story.add_trust(1);
-                            "s3.baek.joined"
+                            "s3.walter.joined"
                         }
                         Some(FightChoice::Snooped) if self.door_seen => {
                             cx.story.add_trust(1);
-                            "s3.baek.snooped"
+                            "s3.walter.snooped"
                         }
-                        _ => "s3.baek.watched",
+                        _ => "s3.walter.watched",
                     };
-                    p.say(baek, tr(key), 3.6);
+                    p.say(walter, tr(key), 3.6);
                     self.stage = 7;
                 }
             }
@@ -377,7 +377,7 @@ impl Script for Fight {
             _ => {}
         }
         // The escorted pair leave the room.
-        for i in [self.moon, self.kwak] {
+        for i in [self.moran, self.lenny] {
             let b = &p.bodies[i];
             if self.stage >= 6 && b.visible && Vec2::new(b.ch.pos.x - m.exit.x, b.ch.pos.z - m.exit.z).length() < 0.4 {
                 p.bodies[i].visible = false;

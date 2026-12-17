@@ -13,13 +13,31 @@ struct Avatar {
     surfaces: &'static [(&'static str, Surface)],
 }
 
-/// The hero (step 3: body, Rigify rig and shorts). Untextured so far:
-/// plain skin, and the shorts keep their glTF materials.
-const HERO03: Avatar = Avatar {
-    mesh: "custom/hero03/v03/hero.glb",
+/// The hero (step 5, character_art/head_04_cards.blend): body with the
+/// baked face, eyes, hair cards, shorts (glTF materials). Exported by
+/// `tools/blender/export_character.py`, maps by `bake_character.py`.
+const HERO_MESH: &str = "custom/hero04/v04/hero.glb";
+/// The same export at the base sculpt level (multires 0) for the crowd:
+/// dozens of skinned copies, hair cards on each.
+const CAST_MESH: &str = "custom/hero04/v04/cast.glb";
+const SKIN: Surface = SkinMapped([1.0; 4]);
+const HERO04: Avatar = Avatar {
+    mesh: HERO_MESH,
     height: 1.79,
-    // Linear albedo of a light skin tone (the tint multiplies white).
-    surfaces: &[("body", SkinPlain([0.50, 0.35, 0.27, 1.0], 0.55))],
+    surfaces: &[("body", SKIN), ("eye.L", Eye), ("eye.R", Eye), ("hair", Fiber)],
+};
+
+/// Everyone else wears the hero too: inmates in orange shorts, guards in
+/// navy (one look for the whole cast, tinted per body).
+const INMATE: Avatar = Avatar {
+    mesh: CAST_MESH,
+    height: 1.76,
+    surfaces: &[("body", SKIN), ("eye.L", Eye), ("eye.R", Eye), ("hair", Fiber), ("shorts", Solid([0.62, 0.17, 0.035, 1.0]))],
+};
+const GUARD: Avatar = Avatar {
+    mesh: CAST_MESH,
+    height: 1.83,
+    surfaces: &[("body", SKIN), ("eye.L", Eye), ("eye.R", Eye), ("hair", Fiber), ("shorts", Solid([0.035, 0.055, 0.12, 1.0]))],
 };
 
 /// Deform bones every player rig must have.
@@ -46,9 +64,27 @@ impl Avatar {
 /// The player: the character_art hero, or the legacy inmate if its files
 /// are missing.
 pub fn player_rig(r: &mut Renderer, assets: &Assets, lib: &Library) -> Result<Rig, String> {
-    HERO03.load(r, assets, lib).or_else(|error| {
+    HERO04.load(r, assets, lib).or_else(|error| {
         warn!("using legacy inmate for player: {error}");
         let model = load_inmate(r, assets, [0.95, 0.38, 0.08], "inmate_player")?;
         Ok(Rig::new(model, lib, Skeleton::Biped, 1.76))
     })
+}
+
+/// An inmate (`guard` false) or a guard: the hero's body.
+/// Crowds get the simplified copies too, dressed like the full model.
+pub fn cast_rig(r: &mut Renderer, assets: &Assets, lib: &Library, guard: bool) -> Result<Rig, String> {
+    let a = if guard { &GUARD } else { &INMATE };
+    let mut rig = a.load(r, assets, lib)?;
+    let data = assets.model_data(a.mesh, 2048)?;
+    let mut lod = super::lod_models(r, &data, if guard { "guard" } else { "inmate" });
+    for m in &mut lod {
+        if m.parts.len() == rig.model.parts.len() {
+            for (p, q) in m.parts.iter_mut().zip(&rig.model.parts) {
+                p.1 = q.1;
+            }
+        }
+    }
+    rig.lod = lod;
+    Ok(rig)
 }

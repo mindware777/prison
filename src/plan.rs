@@ -33,12 +33,15 @@ pub const SPINE_SECTIONS: [(f32, f32); 6] = [(-1.70, 35.00), (35.00, 72.00), (72
 pub const SPINE_RUST_END: f32 = 35.00;
 
 /// Facilities the sim knows: (place key, center x, z, half x, z).
-pub const SITES: [(&str, f32, f32, f32, f32); 7] = [
+pub const SITES: [(&str, f32, f32, f32, f32); 10] = [
     ("mess", 36.00, 7.00, 14.00, 9.00),
     ("laundry", 30.00, 27.00, 8.00, 7.00),
     ("showers", 10.50, 25.50, 4.50, 5.50),
     ("infirmary", 1.50, 187.00, 13.50, 9.00),
-    ("security", -32.30, 187.00, 19.70, 9.00),
+    ("security", -41.50, 187.00, 10.50, 9.00),
+    ("chapel", -26.20, 187.00, 4.40, 9.00),
+    ("library", -16.90, 187.00, 4.50, 9.00),
     ("workshop", 59.00, 188.00, 37.00, 12.00),
+    ("visitation", 41.80, 209.65, 8.20, 5.35),
     ("staff", 19.00, 249.00, 31.00, 9.00),
 ];
